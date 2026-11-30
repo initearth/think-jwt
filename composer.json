@@ -8,10 +8,8 @@
         "jwt",
         "thinkphp"
     ],
-    "license": "Apache-2.0",
-    "minimum-stability": "dev",
-    "prefer-stable": true,
-    "authors": [
+  "license": "Apache-2.0",
+  "authors": [
         {
             "name": "initearth",
             "homepage": "https://github.com/initearth"
@@ -28,7 +26,7 @@
             "options": {
                 "symlink": true,
                 "versions": {
-                    "initearth/think-response": "dev-main"
+                    "initearth/think-response": "1.0.0"
                 }
             }
         },
@@ -38,16 +36,17 @@
             "options": {
                 "symlink": true,
                 "versions": {
-                    "initearth/think-enum": "dev-main"
+                    "initearth/think-enum": "1.0.0"
                 }
             }
         }
     ],
     "require": {
-        "php": ">=8.2.0",
-        "topthink/framework": "^8.0.0",
+        "php": ">=8.4",
+        "topthink/framework": "^8.1",
         "firebase/php-jwt": "^7.2",
-        "initearth/think-response": "dev-main"
+        "initearth/think-enum": "^1.0",
+        "initearth/think-response": "^1.0"
     },
     "require-dev": {
         "phpunit/phpunit": "^11.5"

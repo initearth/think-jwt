@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace tests;
 
 use Firebase\JWT\JWT;
+use Initearth\ThinkResponse\Contracts\ResponsiveException;
 use PHPUnit\Framework\TestCase;
-use think\Jwt as ThinkJwt;
+use think\Enums\JwtErrorCode;
+use think\Exception\JwtException;
 
 final class JwtTest extends TestCase
 {
@@ -43,7 +45,7 @@ final class JwtTest extends TestCase
             $jwt->Parse($tampered);
             $this->fail('篡改签名后应抛出异常');
         } catch (\Exception $e) {
-            $this->assertSame(ThinkJwt::SIGNATURE_INVALID, $e->getCode());
+            $this->assertSame(JwtErrorCode::SignatureInvalid->value, $e->getCode());
             $this->assertStringContainsString('签名无效', $e->getMessage());
         }
     }
@@ -62,7 +64,7 @@ final class JwtTest extends TestCase
             $jwt->Parse($token);
             $this->fail('已过期令牌应抛出异常');
         } catch (\Exception $e) {
-            $this->assertSame(ThinkJwt::TOKEN_EXPIRE_LONG, $e->getCode());
+            $this->assertSame(JwtErrorCode::TokenExpired->value, $e->getCode());
             $this->assertStringContainsString('令牌已过期', $e->getMessage());
         }
     }
@@ -81,9 +83,19 @@ final class JwtTest extends TestCase
             $jwt->Parse($token);
             $this->fail('尚未生效的令牌应抛出异常');
         } catch (\Exception $e) {
-            $this->assertSame(ThinkJwt::TOKEN_NOT_YET_VALID, $e->getCode());
+            $this->assertSame(JwtErrorCode::TokenNotYetValid->value, $e->getCode());
             $this->assertStringContainsString('令牌尚未生效', $e->getMessage());
         }
+    }
+
+    public function testJwtExceptionExposesUnifiedResponseCode(): void
+    {
+        $exception = new JwtException(JwtErrorCode::TokenExpired);
+
+        self::assertInstanceOf(ResponsiveException::class, $exception);
+        self::assertSame(401007, $exception->responseCode());
+        self::assertSame(JwtErrorCode::TokenExpired->value, $exception->getCode());
+        self::assertSame('令牌已过期', $exception->responseMessage());
     }
 
     public function testCheckUsesRefreshThreshold(): void
@@ -99,24 +111,26 @@ final class JwtTest extends TestCase
         $res = $jwt->Check($token);
         $this->assertSame(['status', 'code', 'message', 'data', 'error'], array_keys($res));
         $this->assertSame('error', $res['status']);
-        $this->assertSame(401, $res['code']);
-        $this->assertSame('token过期需要刷新', $res['message']);
+        $this->assertSame(401006, $res['code']);
+        $this->assertSame('令牌需要刷新', $res['message']);
+        $this->assertEquals((object) [], $res['error']);
 
         $fresh = $jwt->getToken(['user_id' => 2]);
-        $this->assertSame(200, $jwt->Check($fresh)['code']);
+        $this->assertSame(200000, $jwt->Check($fresh)['code']);
     }
 
     public function testCheckReturnsErrorCodeForMissingToken(): void
     {
         $res = $this->jwt()->Check('');
-        $this->assertSame(400, $res['code']);
+        $this->assertSame(401005, $res['code']);
         $this->assertSame('未提供令牌', $res['message']);
+        $this->assertEquals((object) [], $res['error']);
     }
 
     public function testCheckReturnsErrorCodeForMalformedToken(): void
     {
         $res = $this->jwt()->Check('not-a-token');
-        $this->assertSame(400, $res['code']);
+        $this->assertSame(401001, $res['code']);
     }
 
     public function testRefreshAndLogoutBlacklistOldToken(): void
@@ -126,7 +140,8 @@ final class JwtTest extends TestCase
 
         $res = $jwt->Refresh($token);
         $this->assertSame(['status', 'code', 'message', 'data', 'error'], array_keys($res));
-        $this->assertSame(200, $res['code']);
+        $this->assertSame(200102, $res['code']);
+        $this->assertSame('刷新令牌成功', $res['message']);
         $this->assertNotSame($token, $res['data']);
         $this->assertSame(['user_id' => 7], $jwt->Parse($res['data']));
 
@@ -134,17 +149,18 @@ final class JwtTest extends TestCase
             $jwt->Parse($token);
             $this->fail('刷新后的旧令牌应进入黑名单');
         } catch (\Exception $e) {
-            $this->assertSame(ThinkJwt::TOKEN_LOGOUT, $e->getCode());
+            $this->assertSame(JwtErrorCode::TokenLogout->value, $e->getCode());
         }
 
         $logout = $jwt->Logout($res['data']);
         $this->assertSame(['status', 'code', 'message', 'data', 'error'], array_keys($logout));
-        $this->assertSame(200, $logout['code']);
+        $this->assertSame(200103, $logout['code']);
+        $this->assertSame('注销令牌成功', $logout['message']);
         try {
             $jwt->Parse($res['data']);
             $this->fail('注销后的令牌应进入黑名单');
         } catch (\Exception $e) {
-            $this->assertSame(ThinkJwt::TOKEN_LOGOUT, $e->getCode());
+            $this->assertSame(JwtErrorCode::TokenLogout->value, $e->getCode());
         }
     }
 
@@ -202,7 +218,7 @@ final class JwtTest extends TestCase
             $jwt->Parse($token);
             $this->fail('缺少 jwt_ide 的令牌应被拒绝');
         } catch (\Exception $e) {
-            $this->assertSame(ThinkJwt::PAYLOAD_INVALID, $e->getCode());
+            $this->assertSame(JwtErrorCode::PayloadInvalid->value, $e->getCode());
             $this->assertStringContainsString('必要字段', $e->getMessage());
         }
     }
@@ -222,7 +238,7 @@ final class JwtTest extends TestCase
             new TestableJwt(['secret' => '']);
             $this->fail('空密钥应在构造时抛出异常');
         } catch (\Exception $e) {
-            $this->assertSame(ThinkJwt::JWT_SECRET_MISS, $e->getCode());
+            $this->assertSame(JwtErrorCode::SecretMissing->value, $e->getCode());
         }
     }
 

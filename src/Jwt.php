@@ -9,9 +9,13 @@ use Firebase\JWT\BeforeValidException;
 use Firebase\JWT\ExpiredException;
 use Firebase\JWT\Key;
 use Firebase\JWT\SignatureInvalidException;
+use Initearth\ThinkResponse\Contracts\Formatter as FormatterContract;
 use Initearth\ThinkResponse\Support\Formatter;
 use InvalidArgumentException;
 use UnexpectedValueException;
+use think\Container;
+use think\Enums\JwtErrorCode;
+use think\Exception\JwtException;
 use think\Request;
 
 class Jwt
@@ -20,18 +24,6 @@ class Jwt
     protected $secret = '';
     protected $exp = 3600; //一小时
     protected $refresh = 604800; //七天
-    public const SUCCESS = 1; //业务成功码
-    public const ENCRYPT_EORROR = 50001; //jwt加密算法运算时异常
-    public const JWT_SECRET_MISS = 50002; //jwt加密秘钥值未设置
-    public const INVALID_TOKEN = 40001; //firebase/php-jwt UnexpectedValueException：令牌格式异常
-    public const SIGNATURE_INVALID = 40002; //firebase/php-jwt SignatureInvalidException：签名无效
-    public const TOKEN_NOT_YET_VALID = 40003; //firebase/php-jwt BeforeValidException：令牌尚未生效
-    public const PAYLOAD_INVALID = 40004; //载荷缺少必要字段
-    public const TOKEN_MISSING = 40005; //未提供令牌
-    public const TOKEN_EXPIRE = 20001; //token过期,需要刷新
-    public const TOKEN_EXPIRE_LONG = 20002; //firebase/php-jwt ExpiredException：token已过期
-    public const TOKEN_LOGOUT = 20003; //token已经被注销
-    public const TOKEN_DOMAIN = 20004; //firebase/php-jwt DomainException：算法/密钥/JSON 处理异常
 
     /**
      * 根据配置文件设置相关参数
@@ -42,7 +34,7 @@ class Jwt
         $this->cfg = config('jwt') ?: [];
         $this->secret = !empty($this->cfg['secret']) ? $this->cfg['secret'] : '';
         if ($this->secret === '') {
-            throw new \Exception('未设置jwt秘钥', self::JWT_SECRET_MISS);
+            throw new JwtException(JwtErrorCode::SecretMissing);
         }
         $this->exp = !empty($this->cfg['exp']) ? intval($this->cfg['exp']) : (60 * 60) * 10;
         $this->refresh = !empty($this->cfg['refresh']) ? intval($this->cfg['refresh']) : ((60 * 60) * 24) * 7;
@@ -73,8 +65,8 @@ class Jwt
             // 还包括了JWT的keyId,用于标识这个JWT
             return \Firebase\JWT\JWT::encode($payload, $this->secret, 'HS256', $keyId);
         } catch (\Exception $e) {
-            // 如果在生成JWT的过程中发生错误,抛出一个自定义的异常
-            throw new \Exception($e->getMessage(), self::ENCRYPT_EORROR);
+            // 如果在生成JWT的过程中发生错误,抛出一个统一的认证异常
+            throw new JwtException(JwtErrorCode::EncryptError, '', $e);
         }
     }
 
@@ -92,19 +84,18 @@ class Jwt
      */
     public function Check($token = '')
     {
-        $json = $this->result(0, '');
         try {
             // 解析传入的令牌,获取令牌中的数据和标识
             $arr = $this->Parse($token, 1);
             // 检查令牌已签发时长是否超过刷新阈值
             if (time() - (int) $arr['nbf'] >= $this->exp) {
-                throw new \Exception('token过期需要刷新', self::TOKEN_EXPIRE);
+                throw new JwtException(JwtErrorCode::TokenNeedsRefresh);
             }
-            $json = $this->result(self::SUCCESS, '', $arr['data']);
+
+            return $this->result(JwtErrorCode::Success, '', $arr['data']);
         } catch (\Exception $e) {
-            $json = $this->result($e->getCode() ?: 0, $e->getMessage());
+            return $this->failureResult($e);
         }
-        return $json;
     }
 
     /**
@@ -117,7 +108,6 @@ class Jwt
      */
     public function Refresh($token = '')
     {
-        $json = $this->result(0, '');
         try {
             // 解析传入的令牌,获取令牌中的数据和标识
             $arr = $this->Parse($token, 1);
@@ -125,11 +115,11 @@ class Jwt
             $this->AddBlacklist($arr['jwt_ide']);
             // 基于令牌数据生成并返回新令牌
             $data = $this->getToken($arr['data']);
-            $json = $this->result(self::SUCCESS, '刷新令牌成功', $data);
+
+            return $this->result(JwtErrorCode::TokenRefreshed, '', $data);
         } catch (\Exception $e) {
-            $json = $this->result($e->getCode() ?: 0, $e->getMessage());
+            return $this->failureResult($e);
         }
-        return $json;
     }
 
     /**
@@ -143,17 +133,16 @@ class Jwt
      */
     public function Logout($token = '')
     {
-        $json = $this->result(0, '');
         try {
             // 解析传入的令牌,获取令牌中的数据和标识
             $arr = $this->Parse($token, 1);
             // 将旧令牌标识加入黑名单,防止重复使用
             $this->AddBlacklist($arr['jwt_ide']);
-            $json = $this->result(self::SUCCESS, '注销令牌成功');
+
+            return $this->result(JwtErrorCode::TokenLoggedOut);
         } catch (\Exception $e) {
-            $json = $this->result($e->getCode() ?: 0, $e->getMessage());
+            return $this->failureResult($e);
         }
-        return $json;
     }
 
     /**
@@ -171,7 +160,7 @@ class Jwt
     public function Parse($token = '', $type = 0)
     {
         if ((string) $token === '') {
-            throw new \Exception('未提供令牌', self::TOKEN_MISSING);
+            throw new JwtException(JwtErrorCode::TokenMissing);
         }
 
         $result = [];
@@ -180,30 +169,30 @@ class Jwt
             $token_obj = \Firebase\JWT\JWT::decode($token, new Key($this->secret, 'HS256'));
         } catch (SignatureInvalidException $e) {
             // 特定异常必须先于 UnexpectedValueException 捕获
-            throw new \Exception('签名无效:' . $e->getMessage(), self::SIGNATURE_INVALID);
+            throw new JwtException(JwtErrorCode::SignatureInvalid, '', $e);
         } catch (ExpiredException $e) {
-            throw new \Exception('令牌已过期:' . $e->getMessage(), self::TOKEN_EXPIRE_LONG);
+            throw new JwtException(JwtErrorCode::TokenExpired, '', $e);
         } catch (BeforeValidException $e) {
-            throw new \Exception('令牌尚未生效:' . $e->getMessage(), self::TOKEN_NOT_YET_VALID);
+            throw new JwtException(JwtErrorCode::TokenNotYetValid, '', $e);
         } catch (InvalidArgumentException $e) {
-            throw new \Exception('未设置jwt秘钥', self::JWT_SECRET_MISS);
+            throw new JwtException(JwtErrorCode::SecretMissing, '', $e);
         } catch (DomainException $e) {
-            throw new \Exception('算法/密钥/JSON 处理异常:' . $e->getMessage(), self::TOKEN_DOMAIN);
+            throw new JwtException(JwtErrorCode::TokenDomain, '', $e);
         } catch (UnexpectedValueException $e) {
-            throw new \Exception('令牌格式异常:' . $e->getMessage(), self::INVALID_TOKEN);
+            throw new JwtException(JwtErrorCode::InvalidToken, '', $e);
         }
 
         // 校验载荷结构,避免缺少字段时产生未定义属性/索引告警
         if (!is_object($token_obj)
             || !property_exists($token_obj, 'jwt_ide')
             || !property_exists($token_obj, 'data')) {
-            throw new \Exception('令牌载荷缺少必要字段', self::PAYLOAD_INVALID);
+            throw new JwtException(JwtErrorCode::PayloadInvalid);
         }
 
         // 检查解码后的令牌是否在黑名单中
         if ($this->InBlacklist($token_obj->jwt_ide) === true) {
             // 抛出异常:令牌已被注销
-            throw new \Exception('token已被注销', self::TOKEN_LOGOUT);
+            throw new JwtException(JwtErrorCode::TokenLogout);
         }
 
         $result = $this->objectToArray($token_obj);
@@ -305,48 +294,43 @@ class Jwt
     /**
      * 构造 initearth/think-response 标准返回结构
      *
-     * @param int $code Jwt 业务状态码
-     * @param mixed $msg 提示信息
-     * @param mixed $data 业务数据
      * @return array{status:string,code:int,message:string,data:mixed,error:mixed}
      */
-    protected function result(int $code, $msg, $data = '')
+    protected function result(JwtErrorCode $errorCode, string $message = '', mixed $data = ''): array
     {
-        $failed = $code !== self::SUCCESS;
-
-        return (new Formatter())->format(
+        return $this->formatter()->format(
             $data,
-            (string) $msg,
-            $this->responseCode($code),
+            $message !== '' ? $message : $errorCode->message(),
+            $errorCode->value,
             null,
-            $failed
+            !$errorCode->isSuccess()
         );
     }
 
-    /**
-     * 将 Jwt 错误码映射为 think-response 支持的响应码
-     *
-     * @param int $code Jwt 业务状态码
-     * @return int HTTP / 业务响应码
-     */
-    protected function responseCode(int $code): int
+    protected function failureResult(\Throwable $e): array
     {
-        if ($code === self::SUCCESS) {
-            return 200;
-        }
-        if (in_array($code, [self::ENCRYPT_EORROR, self::JWT_SECRET_MISS], true)) {
-            return 500;
-        }
-        if (in_array($code, [
-            self::TOKEN_EXPIRE,
-            self::TOKEN_EXPIRE_LONG,
-            self::TOKEN_LOGOUT,
-            self::TOKEN_DOMAIN,
-        ], true)) {
-            return 401;
+        $errorCode = $e instanceof JwtException
+            ? $e->errorCode()
+            : JwtErrorCode::UnexpectedError;
+
+        return $this->result($errorCode, $e->getMessage());
+    }
+
+    protected function formatter(): FormatterContract
+    {
+        $container = Container::getInstance();
+
+        if ($container->bound(FormatterContract::class)) {
+            /** @var FormatterContract $formatter */
+            $formatter = $container->make(FormatterContract::class);
+
+            return $formatter;
         }
 
-        return 400;
+        return new Formatter([
+            'enum'     => JwtErrorCode::class,
+            'messages' => JwtErrorCode::messages(),
+        ]);
     }
 
     /**

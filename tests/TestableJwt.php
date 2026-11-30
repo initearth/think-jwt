@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace tests;
 
+use think\Enums\JwtErrorCode;
+use think\Exception\JwtException;
 use think\Jwt;
 
 /**
@@ -22,7 +24,7 @@ final class TestableJwt extends Jwt
         $this->refresh = (int) ($cfg['refresh'] ?? 604800);
 
         if ($this->secret === '') {
-            throw new \Exception('未设置jwt秘钥', self::JWT_SECRET_MISS);
+            throw new JwtException(JwtErrorCode::SecretMissing);
         }
     }
 

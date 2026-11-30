@@ -5,13 +5,15 @@ declare(strict_types=1);
 namespace app\controller;
 
 use Initearth\ThinkResponse\Facade\Response;
+use Initearth\ThinkResponse\Support\ResponseCode;
 use think\facade\Jwt;
 use think\Response as ThinkResponse;
 
 /**
  * 令牌签发 / 校验 / 刷新 / 注销 示例
  *
- * Check / Refresh / Logout 直接返回 think-response 标准结构
+ * Check / Refresh / Logout 已返回 think-response 标准结构，
+ * 这里用 Response::json() 原样输出，避免二次包装；code 同时作为响应 HTTP 状态码。
  */
 class Auth
 {
@@ -33,7 +35,9 @@ class Auth
      */
     public function check(): ThinkResponse
     {
-        return json(Jwt::Check(Jwt::getClientToken()));
+        $result = Jwt::Check(Jwt::getClientToken());
+
+        return Response::json($result, ResponseCode::httpStatus($result['code']));
     }
 
     /**
@@ -41,7 +45,9 @@ class Auth
      */
     public function refresh(): ThinkResponse
     {
-        return json(Jwt::Refresh(Jwt::getClientToken()));
+        $result = Jwt::Refresh(Jwt::getClientToken());
+
+        return Response::json($result, ResponseCode::httpStatus($result['code']));
     }
 
     /**
@@ -49,6 +55,8 @@ class Auth
      */
     public function logout(): ThinkResponse
     {
-        return json(Jwt::Logout(Jwt::getClientToken()));
+        $result = Jwt::Logout(Jwt::getClientToken());
+
+        return Response::json($result, ResponseCode::httpStatus($result['code']));
     }
 }

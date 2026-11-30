@@ -15,9 +15,13 @@
 
 | 依赖 | 版本 |
 | --- | --- |
-| PHP | `>= 8.2` |
-| ThinkPHP | `^8.0` |
+| PHP | `>= 8.4` |
+| ThinkPHP | `^8.1` |
 | firebase/php-jwt | `^7.2` |
+| initearth/think-response | `^1.0` |
+| initearth/think-enum | `^1.0` |
+
+> 响应码、异常契约与消息解析均由 `initearth/think-response ^1.0` 提供。
 
 ## 安装
 
@@ -54,6 +58,7 @@ return [
 namespace app\controller;
 
 use Initearth\ThinkResponse\Facade\Response;
+use Initearth\ThinkResponse\Support\ResponseCode;
 use think\facade\Jwt;
 use think\Response as ThinkResponse;
 
@@ -74,7 +79,9 @@ class Auth
      */
     public function check(): ThinkResponse
     {
-        return json(Jwt::Check(Jwt::getClientToken()));
+        $result = Jwt::Check(Jwt::getClientToken());
+
+        return Response::json($result, ResponseCode::httpStatus($result['code']));
     }
 
     /**
@@ -82,7 +89,9 @@ class Auth
      */
     public function refresh(): ThinkResponse
     {
-        return json(Jwt::Refresh(Jwt::getClientToken()));
+        $result = Jwt::Refresh(Jwt::getClientToken());
+
+        return Response::json($result, ResponseCode::httpStatus($result['code']));
     }
 
     /**
@@ -90,7 +99,9 @@ class Auth
      */
     public function logout(): ThinkResponse
     {
-        return json(Jwt::Logout(Jwt::getClientToken()));
+        $result = Jwt::Logout(Jwt::getClientToken());
+
+        return Response::json($result, ResponseCode::httpStatus($result['code']));
     }
 }
 ```
@@ -102,6 +113,90 @@ Authorization: Bearer <token>
 ```
 
 `Bearer` 大小写不敏感，但必须严格是 `Bearer <token>` 格式，其他格式返回空字符串。
+
+## 中间件鉴权
+
+将 [`examples/middleware/JwtAuth.php`](examples/middleware/JwtAuth.php) 复制到应用的 `app/middleware/JwtAuth.php`，然后按需要注册。
+
+路由分组注册（`route/app.php`）：
+
+```php
+use think\facade\Route;
+
+Route::group('api', function () {
+    Route::get('profile', 'User/profile');
+})->middleware(\app\middleware\JwtAuth::class);
+```
+
+全局注册（`app/middleware.php`）：
+
+```php
+return [
+    \app\middleware\JwtAuth::class,
+];
+```
+
+中间件行为：
+
+- 仅从 `Authorization: Bearer <token>` 提取令牌；未提供时抛出 `JwtException`，由 `think-response` 统一转成 HTTP 401 与业务码 `401005`。
+- 校验失败时透传标准五字段结构，`code` 为 6 位业务码，HTTP 状态码取其前三位。
+- 校验通过后把载荷写入 `$request->user`，控制器可直接读取：
+
+```php
+// 控制器方法
+public function profile(Request $request): ThinkResponse
+{
+    return Response::success($request->user);
+}
+```
+
+### 跳过部分路由 / 应用 / 控制器
+
+ThinkPHP 8 内核对全局中间件没有 `except` / `only` 配置，能否跳过取决于中间件挂在哪里。
+
+**按路由跳过（推荐）**：不要注册到 `app/middleware.php`，只挂到需要鉴权的分组，公开接口放在分组外即可。路由上还可用 `->withoutMiddleware([JwtAuth::class])` 去掉单个动作，但它只能移除路由/分组上挂载的中间件，移除不了全局注册的那份。
+
+```php
+Route::post('auth/create', 'Auth/create'); // 公开接口
+
+Route::group('api', function () {
+    Route::get('profile', 'User/profile');
+})->middleware(\app\middleware\JwtAuth::class);
+```
+
+**按控制器 / 操作跳过**：控制器声明 `$middleware`，用 `only` / `except` 按操作名过滤（小写匹配，多个用逗号）。这同样只作用于控制器自己声明的中间件：
+
+```php
+class UserController
+{
+    protected $middleware = [
+        \app\middleware\JwtAuth::class => ['except' => 'login,register'],
+        // 或 'only' => 'profile,update'
+    ];
+}
+```
+
+**全局注册时跳过**：只能在 `handle()` 开头加白名单提前放行。当前 `Request` 没有 `app()`，应用/分层用 `$request->layer(true)` 或路径前缀判断；控制器用 `$request->controller(true, true)`（第二个参数取末段），操作用 `$request->action(true)`：
+
+```php
+class JwtAuth
+{
+    private const array SKIP_LAYERS      = ['open', 'public'];
+    private const array SKIP_CONTROLLERS = ['auth', 'health'];
+
+    public function handle(Request $request, \Closure $next): ThinkResponse
+    {
+        if (in_array($request->layer(true), self::SKIP_LAYERS, true)
+            || in_array($request->controller(true, true), self::SKIP_CONTROLLERS, true)) {
+            return $next($request);
+        }
+
+        // 原有鉴权逻辑
+    }
+}
+```
+
+一句话建议：能不全局注册就不全局注册；确实要全局，就在中间件开头加白名单提前放行。
 
 ## API
 
@@ -123,24 +218,26 @@ Authorization: Bearer <token>
 ```php
 [
     'status'  => 'success', // success / error / fail
-    'code'    => 200,       // 映射后的响应码
+    'code'    => 200000,    // 统一业务码，前三位为 HTTP 状态码
     'message' => '操作成功',
     'data'    => [],        // 业务数据或新令牌
     'error'   => [],        // 错误详情
 ]
 ```
 
-Jwt 内部错误码映射规则：
+Jwt 统一业务码：
 
-- 成功 → `200`
-- `50001` / `50002` → `500`
-- `20001` ~ `20004` → `401`
-- 其他错误码 → `400`
+- 成功 → `200000` / `200100` / `200102` / `200103`
+- 认证失败 → `401001` ~ `401009`
+- 服务端异常 → `500100` ~ `500103`
+- 客户端以 `status + code` 判断，不依赖消息文本
 
-控制器可直接返回：
+`Check()` / `Refresh()` / `Logout()` 已返回标准结构，用 `Response::json()` 原样输出，HTTP 状态码由业务码前三位推导：
 
 ```php
-return json(Jwt::Check(Jwt::getClientToken()));
+$result = Jwt::Check(Jwt::getClientToken());
+
+return Response::json($result, ResponseCode::httpStatus($result['code']));
 ```
 
 成功响应：
@@ -148,7 +245,7 @@ return json(Jwt::Check(Jwt::getClientToken()));
 ```json
 {
   "status": "success",
-  "code": 200,
+  "code": 200000,
   "message": "操作成功",
   "data": {"user_id": 12},
   "error": {}
@@ -160,8 +257,8 @@ return json(Jwt::Check(Jwt::getClientToken()));
 ```json
 {
   "status": "error",
-  "code": 401,
-  "message": "token已被注销",
+  "code": 401008,
+  "message": "令牌已注销",
   "data": {},
   "error": {}
 }
@@ -180,30 +277,72 @@ Jwt::Parse($token, 1);
 
 ## 错误码
 
-| 常量 | 值 | 说明 |
-| --- | --- | --- |
-| `SUCCESS` | `1` | 业务成功码 |
-| `ENCRYPT_EORROR` | `50001` | 签发失败（对应 `JWT::encode()` 抛出的异常） |
-| `JWT_SECRET_MISS` | `50002` | 未设置 JWT 密钥（对应 `InvalidArgumentException`） |
-| `INVALID_TOKEN` | `40001` | 令牌格式异常（对应 `UnexpectedValueException`） |
-| `SIGNATURE_INVALID` | `40002` | 签名无效（对应 `SignatureInvalidException`） |
-| `TOKEN_NOT_YET_VALID` | `40003` | 令牌尚未生效（对应 `BeforeValidException`） |
-| `PAYLOAD_INVALID` | `40004` | 载荷缺少 `jwt_ide` / `data` 等必要字段 |
-| `TOKEN_MISSING` | `40005` | 未提供令牌 |
-| `TOKEN_EXPIRE` | `20001` | 令牌签发时长超过刷新阈值，需要刷新 |
-| `TOKEN_EXPIRE_LONG` | `20002` | 令牌已过期（对应 `ExpiredException`） |
-| `TOKEN_LOGOUT` | `20003` | 令牌已被注销（命中缓存黑名单） |
-| `TOKEN_DOMAIN` | `20004` | 算法 / 密钥 / JSON 处理异常（对应 `DomainException`） |
+所有错误码集中在 `think\Enums\JwtErrorCode`：
 
-`Parse()` 以异常码形式抛出错误，可通过 `$e->getCode()` 获取下表常量；`Check()` / `Refresh()` / `Logout()` 返回的 `message` 保留原始错误信息，`code` 则是映射后的响应码：
+| 枚举 case | 业务码 | HTTP | 说明 |
+| --- | --- | --- | --- |
+| `Success` | `200000` | 200 | 业务成功码 |
+| `TokenIssued` | `200100` | 200 | 令牌签发成功 |
+| `TokenRefreshed` | `200102` | 200 | 令牌刷新成功 |
+| `TokenLoggedOut` | `200103` | 200 | 令牌注销成功 |
+| `InvalidToken` | `401001` | 401 | 令牌格式异常（对应 `UnexpectedValueException`） |
+| `SignatureInvalid` | `401002` | 401 | 签名无效（对应 `SignatureInvalidException`） |
+| `TokenNotYetValid` | `401003` | 401 | 令牌尚未生效（对应 `BeforeValidException`） |
+| `PayloadInvalid` | `401004` | 401 | 载荷缺少 `jwt_ide` / `data` 等必要字段 |
+| `TokenMissing` | `401005` | 401 | 未提供令牌 |
+| `TokenNeedsRefresh` | `401006` | 401 | 令牌签发时长超过刷新阈值，需要刷新 |
+| `TokenExpired` | `401007` | 401 | 令牌已过期（对应 `ExpiredException`） |
+| `TokenLogout` | `401008` | 401 | 令牌已被注销（命中缓存黑名单） |
+| `TokenDomain` | `401009` | 401 | 令牌算法或声明不被接受（对应 `DomainException`） |
+| `EncryptError` | `500100` | 500 | 签发失败（对应 `JWT::encode()` 抛出的异常） |
+| `SecretMissing` | `500101` | 500 | 未设置 JWT 密钥（对应 `InvalidArgumentException`） |
+| `DomainConfigError` | `500102` | 500 | JWT 服务端配置异常 |
+| `UnexpectedError` | `500103` | 500 | 认证处理异常 |
+
+`Parse()` 抛出 `think\Exception\JwtException`：
+
+- `$e->getCode()` 与 `$e->responseCode()` 都返回统一业务码（如 `401001`）
+- `$e->errorCode()` 返回 `JwtErrorCode` 枚举实例
+- `$e->responseMessage()` 返回安全的对外消息，不暴露 JWT 库原始异常
+
+启用 `think-response` 异常处理器时可直接重新抛出，框架会统一转换：
 
 ```php
+use think\Exception\JwtException;
+
 try {
     Jwt::Parse($token);
-} catch (\Exception $e) {
-    return json(['code' => $e->getCode(), 'msg' => $e->getMessage()]);
+} catch (JwtException $e) {
+    throw $e;
 }
 ```
+
+也可以手动转换：
+
+```php
+use Initearth\ThinkResponse\Facade\Response;
+use think\Enums\JwtErrorCode;
+use think\Exception\JwtException;
+
+try {
+    Jwt::Parse($token);
+} catch (JwtException $e) {
+    return Response::fail('', $e->responseCode());
+}
+```
+
+## 与 think-response 配置
+
+在应用 `config/response.php` 中同时注册业务枚举与 JWT 枚举即可复用消息解析：
+
+```php
+'enum' => [
+    \App\Enums\ResponseCode::class,
+    \think\Enums\JwtErrorCode::class,
+],
+```
+
+按顺序查找，首个命中的枚举生效；JWT 异常无需在 `response.exception.map` 中逐条配置。
 
 ## 黑名单机制
 
