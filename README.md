@@ -31,6 +31,8 @@ composer require initearth/think-jwt
 
 安装后包配置会自动加载，不会覆盖应用已有的同名配置。请在 `.env` 中设置 `JWT_SECRET`；如需覆盖，可复制 `examples/config/jwt.php` 到应用 `config/jwt.php`。
 
+> 发布前注意：`initearth/think-response` 与 `initearth/think-enum` 目前未发布到 Packagist。公开安装前需先发布这两个依赖，或在项目的 `composer.json` 中配置可访问的代码仓库；包内 `repositories` 指向本地 `../` 路径，仅用于本机开发。
+
 ## 配置
 
 ```php
@@ -39,16 +41,20 @@ composer require initearth/think-jwt
 declare(strict_types=1);
 
 return [
-    // 加密密钥，从 .env 读取，必须设置，否则构造时抛出异常
-    'secret'  => env('JWT_SECRET', ''),
-    // 刷新阈值（秒），用于判断令牌是否需要刷新，默认 10 小时
-    'exp'     => (60 * 60) * 10,
-    // 令牌有效期（秒），同时作为黑名单缓存时长，默认 7 天
-    'refresh' => ((60 * 60) * 24) * 7,
+    // 加密密钥，从 .env 读取，至少 32 字节，否则构造时抛出异常
+    'secret' => env('JWT_SECRET', ''),
+    // 令牌有效期（秒），写入 JWT 的 exp 声明，同时作为黑名单缓存时长，默认 7 天
+    'ttl' => (60 * 60) * 24 * 7,
+    // 刷新阈值（秒），签发超过该时长后 Check() 返回 401006，默认 10 小时；必须小于 ttl
+    'refresh_threshold' => (60 * 60) * 10,
 ];
 ```
 
-> `JWT_SECRET` 为空时，`Jwt` 实例化即抛出 `未设置jwt秘钥`（错误码 `50002`）。请务必使用足够随机的密钥，不要使用示例中的默认字符串。
+> `JWT_SECRET` 为空时抛出 `未配置 JWT 密钥`（`500101`）；短于 32 字节时抛出 `JWT 密钥长度不足（至少 32 字节）`（`500104`）。请务必使用足够随机的密钥。
+>
+> 旧配置键仍兼容：`refresh` 等价于 `ttl`，`exp` 等价于 `refresh_threshold`；两者同时存在时新键优先。刷新阈值必须小于令牌有效期，否则构造时抛出 `500102`。
+>
+> 令牌的 JWT `exp` 声明由 `ttl` 决定；`Check()` 在签发超过 `refresh_threshold` 后要求客户端刷新，但令牌在 `ttl` 到期前仍可被 `Refresh()` 接受。
 
 ## 快速开始
 
@@ -227,9 +233,9 @@ class JwtAuth
 
 Jwt 统一业务码：
 
-- 成功 → `200000` / `200100` / `200102` / `200103`
+- 成功 → `200000` / `200102` / `200103`
 - 认证失败 → `401001` ~ `401009`
-- 服务端异常 → `500100` ~ `500103`
+- 服务端异常 → `500100` ~ `500104`
 - 客户端以 `status + code` 判断，不依赖消息文本
 
 `Check()` / `Refresh()` / `Logout()` 已返回标准结构，用 `Response::json()` 原样输出，HTTP 状态码由业务码前三位推导：
@@ -282,7 +288,6 @@ Jwt::Parse($token, 1);
 | 枚举 case | 业务码 | HTTP | 说明 |
 | --- | --- | --- | --- |
 | `Success` | `200000` | 200 | 业务成功码 |
-| `TokenIssued` | `200100` | 200 | 令牌签发成功 |
 | `TokenRefreshed` | `200102` | 200 | 令牌刷新成功 |
 | `TokenLoggedOut` | `200103` | 200 | 令牌注销成功 |
 | `InvalidToken` | `401001` | 401 | 令牌格式异常（对应 `UnexpectedValueException`） |
@@ -296,8 +301,9 @@ Jwt::Parse($token, 1);
 | `TokenDomain` | `401009` | 401 | 令牌算法或声明不被接受（对应 `DomainException`） |
 | `EncryptError` | `500100` | 500 | 签发失败（对应 `JWT::encode()` 抛出的异常） |
 | `SecretMissing` | `500101` | 500 | 未设置 JWT 密钥（对应 `InvalidArgumentException`） |
-| `DomainConfigError` | `500102` | 500 | JWT 服务端配置异常 |
 | `UnexpectedError` | `500103` | 500 | 认证处理异常 |
+| `SecretTooShort` | `500104` | 500 | JWT 密钥短于 32 字节 |
+| `DomainConfigError` | `500102` | 500 | 刷新阈值不小于令牌有效期等配置错误 |
 
 `Parse()` 抛出 `think\Exception\JwtException`：
 
@@ -344,9 +350,11 @@ try {
 
 按顺序查找，首个命中的枚举生效；JWT 异常无需在 `response.exception.map` 中逐条配置。
 
+`Check()` / `Refresh()` / `Logout()` 内部使用固定 Formatter，不读取全局 `response.fields` 配置，因此返回的五字段结构不会因应用配置而改变。
+
 ## 黑名单机制
 
-刷新与注销时，令牌的唯一标识 `jwt_ide` 会写入缓存（键名 `jwt_ide_{id}`，时长与 `refresh` 一致）。后续 `Parse` / `Check` 时命中缓存即判定令牌已注销。
+刷新与注销时，令牌的唯一标识 `jwt_ide` 会写入缓存（键名 `jwt:blacklist:{id}`，时长等于 `ttl`）。`jwt_ide` 会被校验为 1~128 位字母、数字、`-` 或 `_` 的字符串，避免构造非法缓存键。后续 `Parse` / `Check` 时命中缓存即判定令牌已注销。
 
 > 请确保应用已配置缓存驱动，并保证多节点部署时缓存共享。
 

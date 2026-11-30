@@ -11,14 +11,14 @@ use think\Facade;
  * @see \think\Jwt
  * @package think\facade\Jwt
  * @mixin \think\Jwt
- * @method static mixed|string|\Exception getToken($data = []) 获取token
- * @method static mixed|array Check($token = '') 验证令牌(Token)的有效性
- * @method static mixed|array Refresh($token = '') 刷新令牌
- * @method static mixed|array Logout($token = '') 注销令牌
- * @method static mixed|array|\Exception Parse($token = '', $type = 0) 解析并验证JWT令牌
- * @method static mixed|string getRequestHeaders() 获取请求头中的Authorization字段,用于提取token
- * @method static mixed|string getRequestToken(\think\Request $request) 从请求中获取授权令牌（仅 Authorization Bearer 头）
- * @method static mixed|string getClientToken() 从请求中获取令牌（仅 Authorization Bearer 头）
+ * @method static string getToken(array $data = []) 签发令牌
+ * @method static array Check(string $token = '') 验证令牌有效性，返回标准响应结构
+ * @method static array Refresh(string $token = '') 刷新令牌，返回标准响应结构
+ * @method static array Logout(string $token = '') 注销令牌，返回标准响应结构
+ * @method static mixed Parse(string $token = '', int $type = 0) 解析令牌，type=0 返回 data，type=1 返回完整载荷
+ * @method static string getRequestHeaders() 从 $_SERVER 提取 Bearer 令牌
+ * @method static string getRequestToken(\think\Request $request) 从 Request 提取 Bearer 令牌
+ * @method static string getClientToken() 从请求中提取 Bearer 令牌
  */
 class Jwt extends Facade
 {

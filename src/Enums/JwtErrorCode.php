@@ -11,7 +11,6 @@ enum JwtErrorCode: int
     use EnumEnhance;
 
     case Success           = 200000;
-    case TokenIssued       = 200100;
     case TokenRefreshed    = 200102;
     case TokenLoggedOut    = 200103;
     case InvalidToken      = 401001;
@@ -27,11 +26,12 @@ enum JwtErrorCode: int
     case SecretMissing     = 500101;
     case DomainConfigError = 500102;
     case UnexpectedError   = 500103;
+    case SecretTooShort    = 500104;
 
     public function isSuccess(): bool
     {
         return match ($this) {
-            self::Success, self::TokenIssued, self::TokenRefreshed, self::TokenLoggedOut => true,
+            self::Success, self::TokenRefreshed, self::TokenLoggedOut => true,
             default => false,
         };
     }
@@ -48,7 +48,6 @@ enum JwtErrorCode: int
     {
         return [
             self::Success->value           => '操作成功',
-            self::TokenIssued->value       => '令牌签发成功',
             self::TokenRefreshed->value    => '刷新令牌成功',
             self::TokenLoggedOut->value    => '注销令牌成功',
             self::InvalidToken->value      => '令牌格式异常',
@@ -64,6 +63,7 @@ enum JwtErrorCode: int
             self::SecretMissing->value     => '未配置 JWT 密钥',
             self::DomainConfigError->value => 'JWT 服务端配置异常',
             self::UnexpectedError->value   => '认证处理异常',
+            self::SecretTooShort->value    => 'JWT 密钥长度不足（至少 32 字节）',
         ];
     }
 }

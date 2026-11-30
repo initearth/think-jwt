@@ -8,8 +8,8 @@
         "jwt",
         "thinkphp"
     ],
-  "license": "Apache-2.0",
-  "authors": [
+    "license": "Apache-2.0",
+    "authors": [
         {
             "name": "initearth",
             "homepage": "https://github.com/initearth"

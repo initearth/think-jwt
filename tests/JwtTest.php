@@ -5,14 +5,17 @@ declare(strict_types=1);
 namespace tests;
 
 use Firebase\JWT\JWT;
+use Initearth\ThinkResponse\Contracts\Formatter as FormatterContract;
 use Initearth\ThinkResponse\Contracts\ResponsiveException;
+use Initearth\ThinkResponse\Support\Formatter;
 use PHPUnit\Framework\TestCase;
+use think\Container;
 use think\Enums\JwtErrorCode;
 use think\Exception\JwtException;
 
 final class JwtTest extends TestCase
 {
-    private const SECRET = 'test-secret-with-at-least-32-bytes';
+    private const string SECRET = 'test-secret-with-at-least-32-bytes';
 
     protected function tearDown(): void
     {
@@ -31,6 +34,7 @@ final class JwtTest extends TestCase
         $this->assertArrayHasKey('jwt_ide', $full);
         $this->assertArrayHasKey('nbf', $full);
         $this->assertArrayHasKey('exp', $full);
+        $this->assertSame(604800, $full['exp'] - $full['nbf']);
         $this->assertSame(['user_id' => 12], $jwt->Parse($token));
     }
 
@@ -137,6 +141,7 @@ final class JwtTest extends TestCase
     {
         $jwt = $this->jwt();
         $token = $jwt->getToken(['user_id' => 7]);
+        $jwtId = $jwt->Parse($token, 1)['jwt_ide'];
 
         $res = $jwt->Refresh($token);
         $this->assertSame(['status', 'code', 'message', 'data', 'error'], array_keys($res));
@@ -144,6 +149,7 @@ final class JwtTest extends TestCase
         $this->assertSame('刷新令牌成功', $res['message']);
         $this->assertNotSame($token, $res['data']);
         $this->assertSame(['user_id' => 7], $jwt->Parse($res['data']));
+        $this->assertSame(['jwt:blacklist:' . $jwtId => 604800], $jwt->blacklist);
 
         try {
             $jwt->Parse($token);
@@ -223,6 +229,35 @@ final class JwtTest extends TestCase
         }
     }
 
+    public function testParseRejectsPayloadWithInvalidClaimTypes(): void
+    {
+        $jwt = $this->jwt();
+        $base = [
+            'nbf'     => time(),
+            'exp'     => time() + 3600,
+            'jwt_ide' => 'valid-id',
+            'data'    => ['user_id' => 1],
+        ];
+
+        $cases = [
+            '缺少 nbf'   => array_diff_key($base, ['nbf' => null]),
+            '缺少 exp'   => array_diff_key($base, ['exp' => null]),
+            '缺少 data'  => array_diff_key($base, ['data' => null]),
+            'nbf 类型错误' => array_merge($base, ['nbf' => (string) $base['nbf']]),
+            'exp 类型错误' => array_merge($base, ['exp' => (string) $base['exp']]),
+            'jwt_ide 含非法字符' => array_merge($base, ['jwt_ide' => 'bad id!']),
+        ];
+
+        foreach ($cases as $name => $payload) {
+            try {
+                $jwt->Parse($this->sign($payload));
+                $this->fail($name . ' 应被拒绝');
+            } catch (JwtException $e) {
+                $this->assertSame(JwtErrorCode::PayloadInvalid->value, $e->getCode(), $name);
+            }
+        }
+    }
+
     public function testRandomAndObjectToArrayHandleEdgeCases(): void
     {
         $jwt = $this->jwt();
@@ -242,12 +277,103 @@ final class JwtTest extends TestCase
         }
     }
 
-    private function jwt(int $exp = 36000, int $refresh = 604800): TestableJwt
+    public function testTooShortSecretThrowsAtConstruction(): void
+    {
+        try {
+            new TestableJwt(['secret' => 'too-short']);
+            $this->fail('过短密钥应在构造时抛出异常');
+        } catch (JwtException $e) {
+            $this->assertSame(JwtErrorCode::SecretTooShort->value, $e->getCode());
+            $this->assertStringContainsString('至少 32 字节', $e->getMessage());
+        }
+    }
+
+    public function testInvalidTimeConfigThrowsAtConstruction(): void
+    {
+        try {
+            new TestableJwt(['secret' => self::SECRET, 'ttl' => 100, 'refresh_threshold' => 100]);
+            $this->fail('刷新阈值不小于有效期时应抛出异常');
+        } catch (JwtException $e) {
+            $this->assertSame(JwtErrorCode::DomainConfigError->value, $e->getCode());
+        }
+    }
+
+    public function testDefaultAndLegacyTimeConfig(): void
+    {
+        $jwt = new TestableJwt(['secret' => self::SECRET]);
+        $full = $jwt->Parse($jwt->getToken(), 1);
+        $this->assertSame(604800, $full['exp'] - $full['nbf']);
+
+        $legacy = new TestableJwt(['secret' => self::SECRET, 'exp' => 120, 'refresh' => 600]);
+        $full = $legacy->Parse($legacy->getToken(), 1);
+        $this->assertSame(600, $full['exp'] - $full['nbf']);
+
+        $old = $this->sign([
+            'nbf'     => time() - 200,
+            'exp'     => time() + 300,
+            'jwt_ide' => 'legacy-id',
+            'data'    => [],
+        ]);
+        $this->assertSame(401006, $legacy->Check($old)['code']);
+    }
+
+    public function testUnexpectedErrorDoesNotLeakMessage(): void
+    {
+        $jwt = new class(['secret' => self::SECRET]) extends TestableJwt {
+            public function Parse(string $token = '', int $type = 0): mixed
+            {
+                throw new \RuntimeException('internal database password');
+            }
+        };
+
+        $res = $jwt->Check('anything');
+        $this->assertSame(500103, $res['code']);
+        $this->assertSame('认证处理异常', $res['message']);
+        $this->assertStringNotContainsString('password', $res['message']);
+    }
+
+    public function testContainerFormatterDoesNotChangeResponseContract(): void
+    {
+        $container = Container::getInstance();
+        $previous = $container->bound(FormatterContract::class)
+            ? $container->make(FormatterContract::class)
+            : null;
+
+        try {
+            $container->instance(FormatterContract::class, new Formatter([
+                'fields' => ['code' => ['show' => false]],
+            ]));
+
+            $res = $this->jwt()->Check('');
+            $this->assertArrayHasKey('code', $res);
+            $this->assertSame(401005, $res['code']);
+        } finally {
+            $container->instance(FormatterContract::class, $previous);
+        }
+    }
+
+    public function testGetClientTokenFallsBackToContainerRequest(): void
+    {
+        $container = Container::getInstance();
+        $previous = $container->bound('request') ? $container->make('request') : null;
+
+        try {
+            $container->instance('request', new FakeRequest([
+                'authorization' => 'Bearer container.token.value',
+            ]));
+
+            $this->assertSame('container.token.value', $this->jwt()->getClientToken());
+        } finally {
+            $container->instance('request', $previous);
+        }
+    }
+
+    private function jwt(int $refreshThreshold = 36000, int $ttl = 604800): TestableJwt
     {
         return new TestableJwt([
-            'secret'  => self::SECRET,
-            'exp'     => $exp,
-            'refresh' => $refresh,
+            'secret'            => self::SECRET,
+            'refresh_threshold' => $refreshThreshold,
+            'ttl'               => $ttl,
         ]);
     }
 
