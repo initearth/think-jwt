@@ -13,8 +13,22 @@ jobs:
         php: ['8.4']
 
     steps:
-      - name: Checkout
+      - name: Checkout think-jwt
         uses: actions/checkout@v4
+        with:
+          path: think-jwt
+
+      - name: Checkout think-response
+        uses: actions/checkout@v4
+        with:
+          repository: initearth/think-response
+          path: think-response
+
+      - name: Checkout think-enum
+        uses: actions/checkout@v4
+        with:
+          repository: initearth/think-enum
+          path: think-enum
 
       - name: Setup PHP
         uses: shivammathur/setup-php@v2
@@ -22,8 +36,18 @@ jobs:
           php-version: ${{ matrix.php }}
           coverage: none
 
+      - name: Validate composer.json
+        working-directory: think-jwt
+        run: composer validate --strict --no-check-publish
+
       - name: Install dependencies
+        working-directory: think-jwt
         run: composer install --prefer-dist --no-interaction --no-progress
 
       - name: Run tests
+        working-directory: think-jwt
         run: composer test
+
+      - name: Run static analysis
+        working-directory: think-jwt
+        run: composer analyse

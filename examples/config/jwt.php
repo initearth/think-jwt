@@ -2,20 +2,21 @@
 
 declare(strict_types=1);
 
-// +----------------------------------------------------------------------
-// | think-jwt 配置示例
-// | 复制到应用 config/jwt.php
-// +----------------------------------------------------------------------
-
 return [
-    // 加密密钥，请在 .env 中设置 JWT_SECRET，至少 32 字节，必须设置
-    'secret' => env('JWT_SECRET', ''),
+    'active_key_id' => env('JWT_ACTIVE_KEY_ID', 'main'),
 
-    // 令牌有效期（秒），写入 JWT 的 exp 声明，同时作为黑名单缓存时长，默认 7 天
-    'ttl' => (60 * 60) * 24 * 7,
+    'keys' => [
+        'main' => [
+            'algorithm' => 'HS256',
+            'secret'    => env('JWT_SECRET', ''),
+        ],
+    ],
 
-    // 刷新阈值（秒），签发超过该时长后 Check() 返回 401006，默认 10 小时；必须小于 ttl
-    'refresh_threshold' => (60 * 60) * 10,
+    'access_ttl'           => 15 * 60,
+    'refresh_ttl'          => 7 * 24 * 60 * 60,
+    'absolute_session_ttl' => 30 * 24 * 60 * 60,
+    'leeway'               => 30,
 
-    // 兼容旧配置：'refresh' 等价于 ttl，'exp' 等价于 refresh_threshold；新键优先，后续版本将移除
+    'issuer'   => env('JWT_ISSUER', 'think-jwt'),
+    'audience' => env('JWT_AUDIENCE', 'think-jwt-client'),
 ];

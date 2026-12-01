@@ -1,10 +1,9 @@
 {
     "name": "initearth/think-jwt",
-    "description": "基于 firebase/php-jwt ^7.2 的 ThinkPHP 8.0+ JWT 验证",
+    "description": "基于 PHP 8.4 与 ThinkPHP 8.1 的现代化 JWT 认证包",
     "keywords": [
         "auth",
         "authentication",
-        "php-jwt",
         "jwt",
         "thinkphp"
     ],
@@ -13,10 +12,6 @@
         {
             "name": "initearth",
             "homepage": "https://github.com/initearth"
-        },
-        {
-            "name": "AI",
-            "role": "Developer"
         }
     ],
     "repositories": [
@@ -26,7 +21,7 @@
             "options": {
                 "symlink": true,
                 "versions": {
-                    "initearth/think-response": "1.0.0"
+                    "initearth/think-response": "1.3.0"
                 }
             }
         },
@@ -45,27 +40,31 @@
         "php": ">=8.4",
         "topthink/framework": "^8.1",
         "firebase/php-jwt": "^7.2",
-        "initearth/think-enum": "^1.0",
-        "initearth/think-response": "^1.0"
+        "initearth/think-response": "^1.3"
     },
     "require-dev": {
-        "phpunit/phpunit": "^11.5"
+        "phpunit/phpunit": "^11.5",
+        "phpstan/phpstan": "^2.1"
     },
     "autoload": {
         "psr-4": {
-            "think\\": "src/"
+            "Initearth\\ThinkJwt\\": "src/"
         }
     },
     "autoload-dev": {
         "psr-4": {
-            "tests\\": "tests/"
+            "Tests\\": "tests/"
         }
     },
     "scripts": {
-        "test": "phpunit"
+        "test": "phpunit",
+        "analyse": "phpstan analyse"
     },
     "extra": {
         "think": {
+            "services": [
+                "Initearth\\ThinkJwt\\Adapter\\Think\\Service"
+            ],
             "config": {
                 "jwt": "config/config.php"
             }

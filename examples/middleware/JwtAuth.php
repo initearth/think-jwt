@@ -4,47 +4,25 @@ declare(strict_types=1);
 
 namespace app\middleware;
 
-use Initearth\ThinkResponse\Facade\Response;
-use Initearth\ThinkResponse\Support\ResponseCode;
-use think\Enums\JwtErrorCode;
-use think\Exception\JwtException;
-use think\exception\HttpResponseException;
-use think\facade\Jwt;
+use Closure;
+use Initearth\ThinkJwt\Adapter\Think\Middleware\Authenticate;
 use think\Request;
-use think\Response as ThinkResponse;
 
 /**
- * 令牌鉴权中间件示例
+ * 自定义别名示例。
  *
- * 注册方式（app/middleware.php 或路由分组）：
+ * 也可以直接在 app/middleware.php 注册：
  *
- *   \app\middleware\JwtAuth::class
+ *   \Initearth\ThinkJwt\Adapter\Think\Middleware\Authenticate::class
  */
-class JwtAuth
+final class JwtAuth
 {
-    /**
-     * @param Request  $request
-     * @param \Closure $next
-     * @return ThinkResponse
-     */
-    public function handle(Request $request, \Closure $next): ThinkResponse
+    public function __construct(private Authenticate $authenticate)
     {
-        $token = Jwt::getRequestToken($request);
-        if ($token === '') {
-            throw new JwtException(JwtErrorCode::TokenMissing);
-        }
+    }
 
-        $result = Jwt::Check($token);
-        if ($result['status'] !== 'success') {
-            // 统一结构：code 为 6 位业务码，HTTP 状态码取其前三位
-            throw new HttpResponseException(
-                Response::json($result, ResponseCode::httpStatus($result['code']))
-            );
-        }
-
-        // 将业务数据挂载到请求对象，供后续控制器使用
-        $request->user = $result['data'];
-
-        return $next($request);
+    public function handle(Request $request, Closure $next): mixed
+    {
+        return $this->authenticate->handle($request, $next);
     }
 }

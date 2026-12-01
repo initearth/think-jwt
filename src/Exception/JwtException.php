@@ -2,38 +2,28 @@
 
 declare(strict_types=1);
 
-namespace think\Exception;
+namespace Initearth\ThinkJwt\Exception;
 
-use Initearth\ThinkResponse\Contracts\ResponsiveException;
-use think\Enums\JwtErrorCode;
+use Initearth\ThinkJwt\Enums\JwtErrorCode;
+use RuntimeException;
 use Throwable;
 
-final class JwtException extends \Exception implements ResponsiveException
+final class JwtException extends RuntimeException
 {
     public function __construct(
-        private readonly JwtErrorCode $errorCode,
+        public readonly JwtErrorCode $errorCode,
         string $message = '',
-        ?Throwable $previous = null
+        ?Throwable $previous = null,
     ) {
         parent::__construct(
             $message !== '' ? $message : $errorCode->message(),
-            $errorCode->value,
-            $previous
+            $errorCode->code(),
+            $previous,
         );
     }
 
-    public function errorCode(): JwtErrorCode
+    public static function of(JwtErrorCode $code, ?Throwable $previous = null, string $message = ''): self
     {
-        return $this->errorCode;
-    }
-
-    public function responseCode(): int
-    {
-        return $this->errorCode->value;
-    }
-
-    public function responseMessage(): ?string
-    {
-        return $this->getMessage();
+        return new self($code, $message, $previous);
     }
 }

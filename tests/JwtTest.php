@@ -2,458 +2,412 @@
 
 declare(strict_types=1);
 
-namespace tests;
+namespace Tests;
 
 use Firebase\JWT\JWT;
-use Initearth\ThinkResponse\Contracts\Formatter as FormatterContract;
 use Initearth\ThinkResponse\Contracts\ResponsiveException;
-use Initearth\ThinkResponse\Support\Formatter;
+use Initearth\ThinkJwt\Adapter\Think\BearerTokenExtractor;
+use Initearth\ThinkJwt\Adapter\Think\Middleware\Authenticate;
+use Initearth\ThinkJwt\Adapter\ThinkResponse\ResponsiveJwtException;
+use Initearth\ThinkJwt\Adapter\ThinkResponse\ResultRenderer;
+use Initearth\ThinkJwt\Application\JwtService;
+use Initearth\ThinkJwt\Config\JwtConfig;
+use Initearth\ThinkJwt\Contracts\Clock;
+use Initearth\ThinkJwt\Contracts\IdGenerator;
+use Initearth\ThinkJwt\Domain\HeaderInspector;
+use Initearth\ThinkJwt\Domain\TokenDecoder;
+use Initearth\ThinkJwt\Domain\TokenManager;
+use Initearth\ThinkJwt\Enums\JwtErrorCode;
+use Initearth\ThinkJwt\Exception\JwtException;
+use Initearth\ThinkJwt\Infrastructure\InMemoryTokenStore;
 use PHPUnit\Framework\TestCase;
-use think\Container;
-use think\Enums\JwtErrorCode;
-use think\Exception\JwtException;
+use think\Request;
 
 final class JwtTest extends TestCase
 {
-    private const string SECRET = 'test-secret-with-at-least-32-bytes';
+    private const string SECRET = '0123456789abcdef0123456789abcdef';
 
-    protected function tearDown(): void
+    public function testErrorCodeContractIsDerivedFromCodePrefix(): void
     {
-        unset($_SERVER['HTTP_AUTHORIZATION'], $_SERVER['REDIRECT_HTTP_AUTHORIZATION']);
+        self::assertSame(200, JwtErrorCode::Success->httpStatus());
+        self::assertSame('success', JwtErrorCode::Success->status());
+        self::assertTrue(JwtErrorCode::TokenRefreshed->isSuccess());
+
+        self::assertSame(401, JwtErrorCode::TokenExpired->httpStatus());
+        self::assertSame('error', JwtErrorCode::TokenExpired->status());
+        self::assertFalse(JwtErrorCode::TokenExpired->isSuccess());
+
+        self::assertSame(500, JwtErrorCode::CacheError->httpStatus());
+        self::assertSame('fail', JwtErrorCode::CacheError->status());
     }
 
-    public function testGetTokenAndParseRoundTrip(): void
+    public function testConfigIsBuiltFromTypedConfiguration(): void
     {
-        $jwt = $this->jwt();
+        $config = $this->config();
 
-        $token = $jwt->getToken(['user_id' => 12]);
-        $this->assertCount(3, explode('.', $token));
-
-        $full = $jwt->Parse($token, 1);
-        $this->assertSame(12, $full['data']['user_id']);
-        $this->assertArrayHasKey('jwt_ide', $full);
-        $this->assertArrayHasKey('nbf', $full);
-        $this->assertArrayHasKey('exp', $full);
-        $this->assertSame(604800, $full['exp'] - $full['nbf']);
-        $this->assertSame(['user_id' => 12], $jwt->Parse($token));
+        self::assertSame('main', $config->keys->activeId);
+        self::assertSame(900, $config->accessTtl);
+        self::assertSame(604800, $config->refreshTtl);
+        self::assertSame(2592000, $config->absoluteSessionTtl);
     }
 
-    public function testTamperedSignatureThrowsSignatureInvalidCode(): void
+    public function testConfigRejectsShortHmacSecret(): void
     {
-        $jwt = $this->jwt();
-        $parts = explode('.', $jwt->getToken(['user_id' => 1]));
-        $parts[2][0] = $parts[2][0] === 'A' ? 'B' : 'A';
-        $tampered = implode('.', $parts);
+        $raw = $this->rawConfig();
+        /** @var array<string, array<string, string>> $keys */
+        $keys = $raw['keys'];
+        $keys['main']['secret'] = 'too-short';
+        $raw['keys'] = $keys;
+
+        $this->expectException(JwtException::class);
+        $this->expectExceptionCode(JwtErrorCode::KeyInvalid->code());
+
+        JwtConfig::fromArray($raw);
+    }
+
+    public function testConfigRejectsInvalidTtlRelationship(): void
+    {
+        $raw = $this->rawConfig();
+        $raw['refresh_ttl'] = $raw['access_ttl'];
+
+        $this->expectException(JwtException::class);
+        $this->expectExceptionCode(JwtErrorCode::ConfigInvalid->code());
+
+        JwtConfig::fromArray($raw);
+    }
+
+    public function testIssueAndVerifyRoundTrip(): void
+    {
+        $manager = $this->manager();
+        $pair = $manager->issue('user-1', ['user_id' => 12]);
+
+        $context = $manager->verify($pair->accessToken);
+
+        self::assertSame('user-1', $context->subject());
+        self::assertSame(['user_id' => 12], $context->data);
+        self::assertSame($pair->sessionId, $context->claims->sessionId);
+    }
+
+    public function testAccessTokenCannotBeUsedAsRefreshToken(): void
+    {
+        $manager = $this->manager();
+        $pair = $manager->issue('user-1');
+
+        $this->expectException(JwtException::class);
+        $this->expectExceptionCode(JwtErrorCode::TokenTypeInvalid->code());
+
+        $manager->refresh($pair->accessToken);
+    }
+
+    public function testRefreshTokenCannotBeUsedToVerify(): void
+    {
+        $manager = $this->manager();
+        $pair = $manager->issue('user-1');
+
+        $this->expectException(JwtException::class);
+        $this->expectExceptionCode(JwtErrorCode::TokenTypeInvalid->code());
+
+        $manager->verify($pair->refreshToken);
+    }
+
+    public function testRefreshRotatesRefreshTokenAndKeepsSession(): void
+    {
+        $manager = $this->manager();
+        $first = $manager->issue('user-1', ['role' => 'admin']);
+        $second = $manager->refresh($first->refreshToken);
+
+        self::assertNotSame($first->refreshToken, $second->refreshToken);
+        self::assertSame($first->sessionId, $second->sessionId);
+        self::assertSame($first->absoluteExpiresAt, $second->absoluteExpiresAt);
+        self::assertSame(['role' => 'admin'], $manager->verify($second->accessToken)->data);
+    }
+
+    public function testRefreshReuseRevokesSession(): void
+    {
+        $manager = $this->manager();
+        $pair = $manager->issue('user-1');
+        $manager->refresh($pair->refreshToken);
 
         try {
-            $jwt->Parse($tampered);
-            $this->fail('篡改签名后应抛出异常');
-        } catch (\Exception $e) {
-            $this->assertSame(JwtErrorCode::SignatureInvalid->value, $e->getCode());
-            $this->assertStringContainsString('签名无效', $e->getMessage());
+            $manager->refresh($pair->refreshToken);
+            self::fail('重复使用的刷新令牌必须被拒绝');
+        } catch (JwtException $e) {
+            self::assertSame(JwtErrorCode::RefreshTokenReused, $e->errorCode);
         }
+
+        $this->expectException(JwtException::class);
+        $this->expectExceptionCode(JwtErrorCode::SessionRevoked->code());
+
+        $manager->verify($pair->accessToken);
     }
 
-    public function testExpiredTokenThrowsExpireLongCode(): void
+    public function testRevokeInvalidatesAccessAndSession(): void
     {
-        $jwt = $this->jwt();
-        $token = $this->sign([
-            'nbf'     => time() - 1000,
-            'exp'     => time() - 10,
-            'jwt_ide' => 'expired-id',
-            'data'    => ['user_id' => 1],
-        ]);
+        $manager = $this->manager();
+        $pair = $manager->issue('user-1');
+        $manager->revoke($pair->accessToken);
 
-        try {
-            $jwt->Parse($token);
-            $this->fail('已过期令牌应抛出异常');
-        } catch (\Exception $e) {
-            $this->assertSame(JwtErrorCode::TokenExpired->value, $e->getCode());
-            $this->assertStringContainsString('令牌已过期', $e->getMessage());
-        }
+        $this->expectException(JwtException::class);
+        $this->expectExceptionCode(JwtErrorCode::SessionRevoked->code());
+
+        $manager->verify($pair->accessToken);
     }
 
-    public function testBeforeValidTokenThrowsNotYetValidCode(): void
+    public function testTamperedSignatureIsRejected(): void
     {
-        $jwt = $this->jwt();
-        $token = $this->sign([
-            'nbf'     => time() + 3600,
-            'exp'     => time() + 7200,
-            'jwt_ide' => 'future-id',
-            'data'    => ['user_id' => 1],
-        ]);
+        $manager = $this->manager();
+        $pair = $manager->issue('user-1');
+        $parts = explode('.', $pair->accessToken);
+        $parts[2] = str_rot13($parts[2]);
 
-        try {
-            $jwt->Parse($token);
-            $this->fail('尚未生效的令牌应抛出异常');
-        } catch (\Exception $e) {
-            $this->assertSame(JwtErrorCode::TokenNotYetValid->value, $e->getCode());
-            $this->assertStringContainsString('令牌尚未生效', $e->getMessage());
-        }
+        $this->expectException(JwtException::class);
+        $this->expectExceptionCode(JwtErrorCode::SignatureInvalid->code());
+
+        $manager->verify(implode('.', $parts));
     }
 
-    public function testJwtExceptionExposesUnifiedResponseCode(): void
+    public function testUnknownKeyIdIsRejectedWithoutMessageMatching(): void
     {
-        $exception = new JwtException(JwtErrorCode::TokenExpired);
+        $manager = $this->manager();
+        $token = JWT::encode(
+            ['sub' => 'user-1', 'exp' => time() + 60],
+            self::SECRET,
+            'HS256',
+            'unknown-key',
+        );
+
+        $this->expectException(JwtException::class);
+        $this->expectExceptionCode(JwtErrorCode::TokenKeyIdInvalid->code());
+
+        $manager->verify($token);
+    }
+
+    public function testAlgorithmConfusionIsRejectedByHeaderInspection(): void
+    {
+        $manager = $this->manager();
+        $token = JWT::encode(['sub' => 'user-1', 'exp' => time() + 60], self::SECRET, 'HS256', 'main');
+        $parts = explode('.', $token);
+        $decoded = base64_decode(strtr($parts[0], '-_', '+/'), true);
+        $header = is_string($decoded) ? json_decode($decoded, true) : null;
+        if (!is_array($header)) {
+            self::fail('无法解析 JWT header');
+        }
+        $header['alg'] = 'HS512';
+        $parts[0] = rtrim(strtr(base64_encode((string) json_encode($header)), '+/', '-_'), '=');
+
+        $this->expectException(JwtException::class);
+        $this->expectExceptionCode(JwtErrorCode::TokenAlgorithmInvalid->code());
+
+        $manager->verify(implode('.', $parts));
+    }
+
+    public function testMalformedTokenIsRejectedByHeaderInspector(): void
+    {
+        $this->expectException(JwtException::class);
+        $this->expectExceptionCode(JwtErrorCode::InvalidToken->code());
+
+        (new HeaderInspector())->inspect('not-a-jwt');
+    }
+
+    public function testExpiredAccessTokenIsRejected(): void
+    {
+        $clock = new MutableClock(1_700_000_000);
+        $manager = $this->manager($clock);
+        $pair = $manager->issue('user-1');
+        $clock->time += 931;
+
+        $this->expectException(JwtException::class);
+        $this->expectExceptionCode(JwtErrorCode::TokenExpired->code());
+
+        $manager->verify($pair->accessToken);
+    }
+
+    public function testIssuerMismatchIsRejected(): void
+    {
+        $issuerManager = $this->manager(new MutableClock(1_700_000_000), null, 'issuer-a');
+        $pair = $issuerManager->issue('user-1');
+        $otherManager = $this->manager(new MutableClock(1_700_000_000), null, 'issuer-b');
+
+        $this->expectException(JwtException::class);
+        $this->expectExceptionCode(JwtErrorCode::IssuerInvalid->code());
+
+        $otherManager->verify($pair->accessToken);
+    }
+
+    public function testServiceMapsDomainExceptionToFailureResult(): void
+    {
+        $result = $this->service()->verify('');
+
+        self::assertSame(JwtErrorCode::TokenMissing, $result->code);
+        self::assertSame('未提供令牌', $result->message);
+        self::assertNull($result->data);
+    }
+
+    public function testServiceIssueReturnsTypedTokenPair(): void
+    {
+        $result = $this->service()->issue('user-1', ['user_id' => 12]);
+
+        self::assertTrue($result->code->isSuccess());
+        /** @var array<string, mixed> $data */
+        $data = $result->data;
+        self::assertArrayHasKey('access_token', $data);
+        self::assertArrayHasKey('refresh_token', $data);
+    }
+
+    public function testRendererProducesStandardFiveFieldStructure(): void
+    {
+        $renderer = new ResultRenderer();
+        $success = $this->service()->issue('user-1');
+        $payload = $renderer->toArray($success);
+
+        self::assertSame(['status', 'code', 'message', 'data', 'error'], array_keys($payload));
+        self::assertSame('success', $payload['status']);
+        self::assertSame(200000, $payload['code']);
+        self::assertIsArray($payload['data']);
+        self::assertIsObject($payload['error']);
+
+        $failure = $renderer->toArray($this->service()->verify(''));
+        self::assertSame('error', $failure['status']);
+        self::assertSame(401005, $failure['code']);
+        self::assertIsObject($failure['data']);
+    }
+
+    public function testResponsiveExceptionUsesBusinessCode(): void
+    {
+        $exception = ResponsiveJwtException::fromCode(JwtErrorCode::TokenExpired);
 
         self::assertInstanceOf(ResponsiveException::class, $exception);
-        self::assertSame(401007, $exception->responseCode());
-        self::assertSame(JwtErrorCode::TokenExpired->value, $exception->getCode());
+        self::assertSame(401006, $exception->responseCode());
         self::assertSame('令牌已过期', $exception->responseMessage());
     }
 
-    public function testCheckUsesRefreshThreshold(): void
+    public function testBearerExtractorReadsAuthorizationHeader(): void
     {
-        $jwt = $this->jwt(60);
-        $token = $this->sign([
-            'nbf'     => time() - 120,
-            'exp'     => time() + 3600,
-            'jwt_ide' => 'old-id',
-            'data'    => ['user_id' => 1],
-        ]);
+        $request = $this->request('Bearer abc.def.ghi');
 
-        $res = $jwt->Check($token);
-        $this->assertSame(['status', 'code', 'message', 'data', 'error'], array_keys($res));
-        $this->assertSame('error', $res['status']);
-        $this->assertSame(401006, $res['code']);
-        $this->assertSame('令牌需要刷新', $res['message']);
-        $this->assertEquals((object) [], $res['error']);
-
-        $fresh = $jwt->getToken(['user_id' => 2]);
-        $this->assertSame(200000, $jwt->Check($fresh)['code']);
+        self::assertSame('abc.def.ghi', (new BearerTokenExtractor($request))->extract());
     }
 
-    public function testCheckReturnsErrorCodeForMissingToken(): void
+    public function testMiddlewareInjectsAuthenticatedData(): void
     {
-        $res = $this->jwt()->Check('');
-        $this->assertSame(401005, $res['code']);
-        $this->assertSame('未提供令牌', $res['message']);
-        $this->assertEquals((object) [], $res['error']);
+        $manager = $this->manager();
+        $service = new JwtService($manager);
+        $pair = $manager->issue('user-1', ['user_id' => 12]);
+        $request = $this->request('Bearer ' . $pair->accessToken);
+
+        $result = (new Authenticate($service))->handle(
+            $request,
+            static fn (Request $nextRequest): Request => $nextRequest,
+        );
+
+        self::assertSame($request, $result);
+        self::assertSame(['user_id' => 12], $request->__get('auth'));
     }
 
-    public function testCheckReturnsErrorCodeForMalformedToken(): void
+    public function testMiddlewareRejectsMissingToken(): void
     {
-        $res = $this->jwt()->Check('not-a-token');
-        $this->assertSame(401001, $res['code']);
+        $request = $this->request();
+
+        $this->expectException(ResponsiveJwtException::class);
+        $this->expectExceptionCode(JwtErrorCode::TokenMissing->code());
+
+        (new Authenticate($this->service()))->handle(
+            $request,
+            static fn (Request $nextRequest): Request => $nextRequest,
+        );
     }
 
-    public function testRefreshAndLogoutBlacklistOldToken(): void
+    public function testInMemoryStoreHonoursTtl(): void
     {
-        $jwt = $this->jwt();
-        $token = $jwt->getToken(['user_id' => 7]);
-        $jwtId = $jwt->Parse($token, 1)['jwt_ide'];
+        $clock = new MutableClock(1_700_000_000);
+        $store = new InMemoryTokenStore($clock);
+        $store->revokeAccess('jti-1', 10);
 
-        $res = $jwt->Refresh($token);
-        $this->assertSame(['status', 'code', 'message', 'data', 'error'], array_keys($res));
-        $this->assertSame(200102, $res['code']);
-        $this->assertSame('刷新令牌成功', $res['message']);
-        $this->assertNotSame($token, $res['data']);
-        $this->assertSame(['user_id' => 7], $jwt->Parse($res['data']));
-        $this->assertSame(['jwt:blacklist:' . $jwtId => 604800], $jwt->blacklist);
+        self::assertTrue($store->isAccessRevoked('jti-1'));
 
-        try {
-            $jwt->Parse($token);
-            $this->fail('刷新后的旧令牌应进入黑名单');
-        } catch (\Exception $e) {
-            $this->assertSame(JwtErrorCode::TokenLogout->value, $e->getCode());
+        $clock->time += 11;
+
+        self::assertFalse($store->isAccessRevoked('jti-1'));
+    }
+
+    private function request(string $authorization = ''): Request
+    {
+        $request = new Request();
+        if ($authorization !== '') {
+            $request->withHeader(['authorization' => $authorization]);
         }
 
-        $logout = $jwt->Logout($res['data']);
-        $this->assertSame(['status', 'code', 'message', 'data', 'error'], array_keys($logout));
-        $this->assertSame(200103, $logout['code']);
-        $this->assertSame('注销令牌成功', $logout['message']);
-        try {
-            $jwt->Parse($res['data']);
-            $this->fail('注销后的令牌应进入黑名单');
-        } catch (\Exception $e) {
-            $this->assertSame(JwtErrorCode::TokenLogout->value, $e->getCode());
-        }
+        return $request;
     }
 
-    public function testGetRequestHeadersStrictlyParsesBearer(): void
+    private function service(): JwtService
     {
-        $jwt = $this->jwt();
-
-        $_SERVER['HTTP_AUTHORIZATION'] = 'bearer abc.def.ghi';
-        $this->assertSame('abc.def.ghi', $jwt->getRequestHeaders());
-
-        $_SERVER['HTTP_AUTHORIZATION'] = 'Basic abc.def.ghi';
-        $this->assertSame('', $jwt->getRequestHeaders());
-
-        unset($_SERVER['HTTP_AUTHORIZATION']);
-        $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] = 'Bearer redirected.token.value';
-        $this->assertSame('redirected.token.value', $jwt->getRequestHeaders());
+        return new JwtService($this->manager());
     }
 
-    public function testGetRequestTokenUsesRequestAndFallbackHeaders(): void
+    private function manager(?Clock $clock = null, ?InMemoryTokenStore $store = null, string $issuer = 'think-jwt'): TokenManager
     {
-        $jwt = $this->jwt();
+        $clock ??= new MutableClock(1_700_000_000);
+        $store ??= new InMemoryTokenStore($clock);
+        $raw = $this->rawConfig();
+        $raw['issuer'] = $issuer;
+        $config = JwtConfig::fromArray($raw);
 
-        $request = new FakeRequest(['authorization' => 'Bearer direct.token.value']);
-        $this->assertSame('direct.token.value', $jwt->getRequestToken($request));
-
-        $request = new FakeRequest(['HTTP_AUTHORIZATION' => 'Bearer fallback.token.value']);
-        $this->assertSame('fallback.token.value', $jwt->getRequestToken($request));
+        return new TokenManager(
+            $config,
+            $clock,
+            new SequentialIdGenerator(),
+            $store,
+            new TokenDecoder($config, new HeaderInspector(), $clock),
+        );
     }
 
-    public function testGetClientTokenReadsHeaderOnly(): void
+    private function config(): JwtConfig
     {
-        $jwt = $this->jwt();
-
-        $this->assertSame('', $jwt->getClientToken());
-        $this->assertSame('', $jwt->getRequestToken(new FakeRequest([])));
-
-        $_SERVER['HTTP_AUTHORIZATION'] = 'Bearer header-token';
-        $this->assertSame('header-token', $jwt->getClientToken());
-        $this->assertSame('header-token', $jwt->getRequestHeaders());
-
-        unset($_SERVER['HTTP_AUTHORIZATION']);
-        $this->assertSame('', $jwt->getClientToken());
+        return JwtConfig::fromArray($this->rawConfig());
     }
 
-    public function testParseRejectsPayloadWithoutRequiredFields(): void
+    /**
+     * @return array<string, mixed>
+     */
+    private function rawConfig(): array
     {
-        $jwt = $this->jwt();
-        $token = $this->sign([
-            'nbf'  => time(),
-            'exp'  => time() + 3600,
-            'data' => ['user_id' => 1],
-        ]);
-
-        try {
-            $jwt->Parse($token);
-            $this->fail('缺少 jwt_ide 的令牌应被拒绝');
-        } catch (\Exception $e) {
-            $this->assertSame(JwtErrorCode::PayloadInvalid->value, $e->getCode());
-            $this->assertStringContainsString('必要字段', $e->getMessage());
-        }
-    }
-
-    public function testParseRejectsPayloadWithInvalidClaimTypes(): void
-    {
-        $jwt = $this->jwt();
-        $base = [
-            'nbf'     => time(),
-            'exp'     => time() + 3600,
-            'jwt_ide' => 'valid-id',
-            'data'    => ['user_id' => 1],
+        return [
+            'active_key_id'        => 'main',
+            'keys'                 => [
+                'main' => [
+                    'algorithm' => 'HS256',
+                    'secret'    => self::SECRET,
+                ],
+            ],
+            'access_ttl'           => 900,
+            'refresh_ttl'          => 604800,
+            'absolute_session_ttl' => 2592000,
+            'leeway'               => 0,
+            'issuer'               => 'think-jwt',
+            'audience'             => 'think-jwt-client',
         ];
+    }
+}
 
-        $cases = [
-            '缺少 nbf'   => array_diff_key($base, ['nbf' => null]),
-            '缺少 exp'   => array_diff_key($base, ['exp' => null]),
-            '缺少 data'  => array_diff_key($base, ['data' => null]),
-            'nbf 类型错误' => array_merge($base, ['nbf' => (string) $base['nbf']]),
-            'exp 类型错误' => array_merge($base, ['exp' => (string) $base['exp']]),
-            'jwt_ide 含非法字符' => array_merge($base, ['jwt_ide' => 'bad id!']),
-        ];
-
-        foreach ($cases as $name => $payload) {
-            try {
-                $jwt->Parse($this->sign($payload));
-                $this->fail($name . ' 应被拒绝');
-            } catch (JwtException $e) {
-                $this->assertSame(JwtErrorCode::PayloadInvalid->value, $e->getCode(), $name);
-            }
-        }
+final class MutableClock implements Clock
+{
+    public function __construct(public int $time)
+    {
     }
 
-    public function testRandomAndObjectToArrayHandleEdgeCases(): void
+    public function now(): int
     {
-        $jwt = $this->jwt();
-
-        $this->assertMatchesRegularExpression('/^[0-9a-f]{16}$/', $jwt->Random());
-        $this->assertSame([], $jwt->objectToArray(new \stdClass()));
-        $this->assertSame(['a' => ['b' => 1]], $jwt->objectToArray(json_decode('{"a":{"b":1}}')));
+        return $this->time;
     }
+}
 
-    public function testMissingSecretThrowsAtConstruction(): void
+final class SequentialIdGenerator implements IdGenerator
+{
+    private int $counter = 0;
+
+    public function generate(): string
     {
-        try {
-            new TestableJwt(['secret' => '']);
-            $this->fail('空密钥应在构造时抛出异常');
-        } catch (\Exception $e) {
-            $this->assertSame(JwtErrorCode::SecretMissing->value, $e->getCode());
-        }
-    }
-
-    public function testTooShortSecretThrowsAtConstruction(): void
-    {
-        try {
-            new TestableJwt(['secret' => 'too-short']);
-            $this->fail('过短密钥应在构造时抛出异常');
-        } catch (JwtException $e) {
-            $this->assertSame(JwtErrorCode::SecretTooShort->value, $e->getCode());
-            $this->assertStringContainsString('至少 32 字节', $e->getMessage());
-        }
-    }
-
-    public function testInvalidTimeConfigThrowsAtConstruction(): void
-    {
-        try {
-            new TestableJwt(['secret' => self::SECRET, 'ttl' => 100, 'refresh_threshold' => 100]);
-            $this->fail('刷新阈值不小于有效期时应抛出异常');
-        } catch (JwtException $e) {
-            $this->assertSame(JwtErrorCode::DomainConfigError->value, $e->getCode());
-        }
-    }
-
-    public function testDefaultAndLegacyTimeConfig(): void
-    {
-        $jwt = new TestableJwt(['secret' => self::SECRET]);
-        $full = $jwt->Parse($jwt->getToken(), 1);
-        $this->assertSame(604800, $full['exp'] - $full['nbf']);
-
-        $legacy = new TestableJwt(['secret' => self::SECRET, 'exp' => 120, 'refresh' => 600]);
-        $full = $legacy->Parse($legacy->getToken(), 1);
-        $this->assertSame(600, $full['exp'] - $full['nbf']);
-
-        $old = $this->sign([
-            'nbf'     => time() - 200,
-            'exp'     => time() + 300,
-            'jwt_ide' => 'legacy-id',
-            'data'    => [],
-        ]);
-        $this->assertSame(401006, $legacy->Check($old)['code']);
-    }
-
-    public function testUnexpectedErrorDoesNotLeakMessage(): void
-    {
-        $jwt = new class(['secret' => self::SECRET]) extends TestableJwt {
-            public function Parse(string $token = '', int $type = 0): mixed
-            {
-                throw new \RuntimeException('internal database password');
-            }
-        };
-
-        $res = $jwt->Check('anything');
-        $this->assertSame(500103, $res['code']);
-        $this->assertSame('认证处理异常', $res['message']);
-        $this->assertStringNotContainsString('password', $res['message']);
-    }
-
-    public function testContainerFormatterDoesNotChangeResponseContract(): void
-    {
-        $container = Container::getInstance();
-        $previous = $container->bound(FormatterContract::class)
-            ? $container->make(FormatterContract::class)
-            : null;
-
-        try {
-            $container->instance(FormatterContract::class, new Formatter([
-                'fields' => ['code' => ['show' => false]],
-            ]));
-
-            $res = $this->jwt()->Check('');
-            $this->assertArrayHasKey('code', $res);
-            $this->assertSame(401005, $res['code']);
-        } finally {
-            $container->instance(FormatterContract::class, $previous);
-        }
-    }
-
-    public function testGetClientTokenFallsBackToContainerRequest(): void
-    {
-        $container = Container::getInstance();
-        $previous = $container->bound('request') ? $container->make('request') : null;
-
-        try {
-            $container->instance('request', new FakeRequest([
-                'authorization' => 'Bearer container.token.value',
-            ]));
-
-            $this->assertSame('container.token.value', $this->jwt()->getClientToken());
-        } finally {
-            $container->instance('request', $previous);
-        }
-    }
-
-    public function testCacheFailureReturnsCacheErrorCode(): void
-    {
-        $jwt = new class(['secret' => self::SECRET]) extends TestableJwt {
-            protected function cacheGet(string $key): mixed
-            {
-                throw new \RuntimeException('redis down');
-            }
-
-            protected function cachePut(string $key, mixed $value, int $ttl): void
-            {
-                throw new \RuntimeException('redis down');
-            }
-        };
-
-        $res = $jwt->Check($jwt->getToken());
-        $this->assertSame(500105, $res['code']);
-        $this->assertSame('黑名单缓存异常', $res['message']);
-    }
-
-    public function testNonArrayConfigThrowsDomainConfigError(): void
-    {
-        try {
-            new TestableJwt('bad-config');
-            $this->fail('非数组配置应抛出异常');
-        } catch (JwtException $e) {
-            $this->assertSame(JwtErrorCode::DomainConfigError->value, $e->getCode());
-        }
-    }
-
-    public function testInvalidSecretTypeThrowsDomainConfigError(): void
-    {
-        try {
-            new TestableJwt(['secret' => ['array']]);
-            $this->fail('非字符串密钥应抛出异常');
-        } catch (JwtException $e) {
-            $this->assertSame(JwtErrorCode::DomainConfigError->value, $e->getCode());
-        }
-    }
-
-    public function testAlgorithmMismatchReturnsAlgorithmCode(): void
-    {
-        $jwt   = $this->jwt();
-        $parts = explode('.', JWT::encode([
-            'nbf'     => time(),
-            'exp'     => time() + 3600,
-            'jwt_ide' => 'algorithm-id',
-            'data'    => ['user_id' => 1],
-        ], self::SECRET, 'HS256'));
-
-        $header        = json_decode(base64_decode(strtr($parts[0], '-_', '+/')), true);
-        $header['alg'] = 'HS512';
-        $parts[0]      = rtrim(strtr(base64_encode((string) json_encode($header)), '+/', '-_'), '=');
-        $token         = implode('.', $parts);
-
-        try {
-            $jwt->Parse($token);
-            $this->fail('算法不匹配应抛出异常');
-        } catch (JwtException $e) {
-            $this->assertSame(JwtErrorCode::TokenAlgorithmInvalid->value, $e->getCode());
-        }
-    }
-
-    public function testKeyIdErrorMapsToKeyIdCode(): void
-    {
-        $jwt = new class(['secret' => self::SECRET]) extends TestableJwt {
-            public function classify(\Throwable $e): JwtException
-            {
-                return $this->decodeError(JwtErrorCode::InvalidToken, $e);
-            }
-        };
-
-        $e = $jwt->classify(new \UnexpectedValueException('"kid" invalid, unable to lookup correct key'));
-        $this->assertSame(JwtErrorCode::TokenKeyIdInvalid->value, $e->getCode());
-    }
-
-    private function jwt(int $refreshThreshold = 36000, int $ttl = 604800): TestableJwt
-    {
-        return new TestableJwt([
-            'secret'            => self::SECRET,
-            'refresh_threshold' => $refreshThreshold,
-            'ttl'               => $ttl,
-        ]);
-    }
-
-    private function sign(array $payload): string
-    {
-        return JWT::encode($payload, self::SECRET, 'HS256');
+        return str_pad((string) ++$this->counter, 32, '0', STR_PAD_LEFT);
     }
 }

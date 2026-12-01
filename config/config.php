@@ -2,19 +2,30 @@
 
 declare(strict_types=1);
 
-// +----------------------------------------------------------------------
-// | 配置
-// +----------------------------------------------------------------------
-
 return [
-    // 加密密钥，请在 .env 中设置 JWT_SECRET，至少 32 字节；为空或过短时构造 Jwt 会抛出异常
-    'secret' => env('JWT_SECRET', ''),
+    // 当前使用的签名密钥 ID，必须存在于 keys 中。
+    'active_key_id' => env('JWT_ACTIVE_KEY_ID', 'main'),
 
-    // 令牌有效期（秒），写入 JWT 的 exp 声明，同时作为黑名单缓存时长，默认 7 天
-    'ttl' => (60 * 60) * 24 * 7,
+    // 密钥环。HS256 密钥至少 32 字节；可配置多个密钥用于轮换。
+    'keys' => [
+        'main' => [
+            'algorithm' => 'HS256',
+            'secret'    => env('JWT_SECRET', ''),
+        ],
+    ],
 
-    // 刷新阈值（秒），签发超过该时长后 Check() 返回 401006，默认 10 小时；必须小于 ttl
-    'refresh_threshold' => (60 * 60) * 10,
+    // Access Token 有效期（秒）。
+    'access_ttl' => 15 * 60,
 
-    // 兼容旧配置：'refresh' 等价于 ttl，'exp' 等价于 refresh_threshold；新键优先，后续版本将移除
+    // Refresh Token 有效期（秒）。
+    'refresh_ttl' => 7 * 24 * 60 * 60,
+
+    // 会话绝对上限（秒），防止无限续期。
+    'absolute_session_ttl' => 30 * 24 * 60 * 60,
+
+    // 允许的时间偏移（秒），用于抵消服务器时钟误差。
+    'leeway' => 30,
+
+    'issuer'   => env('JWT_ISSUER', 'think-jwt'),
+    'audience' => env('JWT_AUDIENCE', 'think-jwt-client'),
 ];

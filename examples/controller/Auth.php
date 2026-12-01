@@ -4,59 +4,38 @@ declare(strict_types=1);
 
 namespace app\controller;
 
-use Initearth\ThinkResponse\Facade\Response;
-use Initearth\ThinkResponse\Support\ResponseCode;
-use think\facade\Jwt;
+use Initearth\ThinkJwt\Adapter\Think\Facade\Jwt;
+use Initearth\ThinkJwt\Adapter\ThinkResponse\ResultRenderer;
+use Initearth\ThinkJwt\Contracts\Result;
 use think\Response as ThinkResponse;
 
-/**
- * 令牌签发 / 校验 / 刷新 / 注销 示例
- *
- * Check / Refresh / Logout 已返回 think-response 标准结构，
- * 这里用 Response::json() 原样输出，避免二次包装；code 同时作为响应 HTTP 状态码。
- */
-class Auth
+final class Auth
 {
-    /**
-     * 签发令牌
-     */
-    public function create(): ThinkResponse
+    public function issue(): ThinkResponse
     {
-        $token = Jwt::getToken([
+        return $this->render(Jwt::issue('user-1', [
             'user_id'  => 12,
             'username' => 'initearth',
-        ]);
-
-        return Response::success(['token' => $token], '签发成功');
+        ]));
     }
 
-    /**
-     * 校验令牌
-     */
-    public function check(): ThinkResponse
+    public function verify(): ThinkResponse
     {
-        $result = Jwt::Check(Jwt::getClientToken());
-
-        return Response::json($result, ResponseCode::httpStatus($result['code']));
+        return $this->render(Jwt::verify());
     }
 
-    /**
-     * 刷新令牌
-     */
     public function refresh(): ThinkResponse
     {
-        $result = Jwt::Refresh(Jwt::getClientToken());
-
-        return Response::json($result, ResponseCode::httpStatus($result['code']));
+        return $this->render(Jwt::refresh());
     }
 
-    /**
-     * 注销令牌
-     */
-    public function logout(): ThinkResponse
+    public function revoke(): ThinkResponse
     {
-        $result = Jwt::Logout(Jwt::getClientToken());
+        return $this->render(Jwt::revoke());
+    }
 
-        return Response::json($result, ResponseCode::httpStatus($result['code']));
+    private function render(Result $result): ThinkResponse
+    {
+        return app(ResultRenderer::class)->render($result);
     }
 }

@@ -2,41 +2,60 @@
 
 declare(strict_types=1);
 
-namespace think\Enums;
+namespace Initearth\ThinkJwt\Enums;
 
-use Initearth\enum\think\support\traits\EnumEnhance;
+use Initearth\ThinkJwt\Contracts\ResponseCode;
 
-enum JwtErrorCode: int
+enum JwtErrorCode: int implements ResponseCode
 {
-    use EnumEnhance;
-
     case Success              = 200000;
     case TokenRefreshed       = 200102;
     case TokenLoggedOut       = 200103;
+
     case InvalidToken         = 401001;
     case SignatureInvalid     = 401002;
     case TokenNotYetValid     = 401003;
     case PayloadInvalid       = 401004;
     case TokenMissing         = 401005;
-    case TokenNeedsRefresh    = 401006;
-    case TokenExpired         = 401007;
-    case TokenLogout          = 401008;
-    case TokenDomain          = 401009;
-    case TokenAlgorithmInvalid = 401010;
-    case TokenKeyIdInvalid    = 401011;
+    case TokenExpired         = 401006;
+    case TokenLogout          = 401007;
+    case TokenDomain          = 401008;
+    case TokenAlgorithmInvalid = 401009;
+    case TokenKeyIdInvalid    = 401010;
+    case TokenTypeInvalid     = 401011;
+    case SessionRevoked       = 401012;
+    case RefreshTokenReused   = 401013;
+    case IssuerInvalid        = 401014;
+    case AudienceInvalid      = 401015;
+
     case EncryptError         = 500100;
-    case SecretMissing        = 500101;
-    case DomainConfigError    = 500102;
+    case KeyInvalid           = 500101;
+    case ConfigInvalid        = 500102;
     case UnexpectedError      = 500103;
-    case SecretTooShort       = 500104;
-    case CacheError           = 500105;
+    case CacheError           = 500104;
+
+    public function code(): int
+    {
+        return $this->value;
+    }
+
+    public function httpStatus(): int
+    {
+        return intdiv($this->value, 1000);
+    }
+
+    public function status(): string
+    {
+        return match (true) {
+            $this->httpStatus() >= 500 => 'fail',
+            $this->httpStatus() >= 400 => 'error',
+            default => 'success',
+        };
+    }
 
     public function isSuccess(): bool
     {
-        return match ($this) {
-            self::Success, self::TokenRefreshed, self::TokenLoggedOut => true,
-            default => false,
-        };
+        return intdiv($this->value, 100000) === 2;
     }
 
     public function message(): string
@@ -56,20 +75,23 @@ enum JwtErrorCode: int
             self::InvalidToken->value          => '令牌格式异常',
             self::SignatureInvalid->value      => '签名无效',
             self::TokenNotYetValid->value      => '令牌尚未生效',
-            self::PayloadInvalid->value        => '令牌载荷缺少必要字段',
+            self::PayloadInvalid->value        => '令牌载荷无效',
             self::TokenMissing->value          => '未提供令牌',
-            self::TokenNeedsRefresh->value     => '令牌需要刷新',
             self::TokenExpired->value          => '令牌已过期',
             self::TokenLogout->value           => '令牌已注销',
             self::TokenDomain->value           => '令牌声明不被接受',
             self::TokenAlgorithmInvalid->value => '令牌算法不被接受',
             self::TokenKeyIdInvalid->value     => '令牌密钥标识无效',
+            self::TokenTypeInvalid->value      => '令牌类型不匹配',
+            self::SessionRevoked->value        => '会话已失效',
+            self::RefreshTokenReused->value    => '刷新令牌已被使用',
+            self::IssuerInvalid->value         => '令牌签发者不被接受',
+            self::AudienceInvalid->value       => '令牌受众不被接受',
             self::EncryptError->value          => '令牌签发失败',
-            self::SecretMissing->value         => '未配置 JWT 密钥',
-            self::DomainConfigError->value     => 'JWT 服务端配置异常',
+            self::KeyInvalid->value            => 'JWT 密钥配置无效',
+            self::ConfigInvalid->value         => 'JWT 服务端配置异常',
             self::UnexpectedError->value       => '认证处理异常',
-            self::SecretTooShort->value        => 'JWT 密钥长度不足（至少 32 字节）',
-            self::CacheError->value            => '黑名单缓存异常',
+            self::CacheError->value            => '令牌存储异常',
         ];
     }
 }
