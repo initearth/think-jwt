@@ -35,10 +35,26 @@ class Jwt
      *
      * $config 不为空时优先使用传入配置，便于在无框架环境下测试。
      */
-    public function __construct(?array $config = null)
+    public function __construct(mixed $config = null)
     {
-        $this->cfg = $config ?? (config('jwt') ?: []);
-        $this->secret = (string) ($this->cfg['secret'] ?? '');
+        if ($config === null) {
+            try {
+                $config = function_exists('config') ? config('jwt') : null;
+            } catch (Throwable $e) {
+                throw new JwtException(JwtErrorCode::DomainConfigError, '', $e);
+            }
+        }
+
+        if ($config !== null && !is_array($config)) {
+            throw new JwtException(JwtErrorCode::DomainConfigError);
+        }
+        $this->cfg = $config ?? [];
+
+        $secret = $this->cfg['secret'] ?? '';
+        if (!is_string($secret) && !is_int($secret) && !is_float($secret)) {
+            throw new JwtException(JwtErrorCode::DomainConfigError);
+        }
+        $this->secret = (string) $secret;
 
         if ($this->secret === '') {
             throw new JwtException(JwtErrorCode::SecretMissing);
@@ -158,9 +174,9 @@ class Jwt
         } catch (InvalidArgumentException $e) {
             throw new JwtException(JwtErrorCode::SecretMissing, '', $e);
         } catch (DomainException $e) {
-            throw new JwtException(JwtErrorCode::TokenDomain, '', $e);
+            throw $this->decodeError(JwtErrorCode::TokenDomain, $e);
         } catch (UnexpectedValueException $e) {
-            throw new JwtException(JwtErrorCode::InvalidToken, '', $e);
+            throw $this->decodeError(JwtErrorCode::InvalidToken, $e);
         }
 
         if (!$this->isValidPayload($tokenObj)) {
@@ -174,6 +190,24 @@ class Jwt
         $result = $this->objectToArray($tokenObj);
 
         return $type === 0 ? $result['data'] : $result;
+    }
+
+    /**
+     * 按 JWT 库异常消息区分算法、kid 与通用解码错误。
+     */
+    protected function decodeError(JwtErrorCode $default, Throwable $e): JwtException
+    {
+        $message = strtolower($e->getMessage());
+
+        if (str_contains($message, '"kid"') || str_contains($message, 'kid ')) {
+            return new JwtException(JwtErrorCode::TokenKeyIdInvalid, '', $e);
+        }
+
+        if (str_contains($message, 'algorithm')) {
+            return new JwtException(JwtErrorCode::TokenAlgorithmInvalid, '', $e);
+        }
+
+        return new JwtException($default, '', $e);
     }
 
     /**
@@ -271,7 +305,11 @@ class Jwt
      */
     protected function InBlacklist(string $jwt_ide = ''): bool
     {
-        return (bool) $this->cacheGet($this->blacklistKey($jwt_ide));
+        try {
+            return (bool) $this->cacheGet($this->blacklistKey($jwt_ide));
+        } catch (Throwable $e) {
+            throw new JwtException(JwtErrorCode::CacheError, '', $e);
+        }
     }
 
     /**
@@ -279,7 +317,11 @@ class Jwt
      */
     protected function AddBlacklist(string $jwt_ide = ''): bool
     {
-        $this->cachePut($this->blacklistKey($jwt_ide), 1, $this->ttl);
+        try {
+            $this->cachePut($this->blacklistKey($jwt_ide), 1, $this->ttl);
+        } catch (Throwable $e) {
+            throw new JwtException(JwtErrorCode::CacheError, '', $e);
+        }
 
         return true;
     }

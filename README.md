@@ -234,8 +234,8 @@ class JwtAuth
 Jwt 统一业务码：
 
 - 成功 → `200000` / `200102` / `200103`
-- 认证失败 → `401001` ~ `401009`
-- 服务端异常 → `500100` ~ `500104`
+- 认证失败 → `401001` ~ `401011`
+- 服务端异常 → `500100` ~ `500105`
 - 客户端以 `status + code` 判断，不依赖消息文本
 
 `Check()` / `Refresh()` / `Logout()` 已返回标准结构，用 `Response::json()` 原样输出，HTTP 状态码由业务码前三位推导：
@@ -298,12 +298,15 @@ Jwt::Parse($token, 1);
 | `TokenNeedsRefresh` | `401006` | 401 | 令牌签发时长超过刷新阈值，需要刷新 |
 | `TokenExpired` | `401007` | 401 | 令牌已过期（对应 `ExpiredException`） |
 | `TokenLogout` | `401008` | 401 | 令牌已被注销（命中缓存黑名单） |
-| `TokenDomain` | `401009` | 401 | 令牌算法或声明不被接受（对应 `DomainException`） |
+| `TokenDomain` | `401009` | 401 | 令牌声明不被接受（对应 `DomainException`） |
+| `TokenAlgorithmInvalid` | `401010` | 401 | 令牌算法不被接受（`alg` 与 HS256 不匹配） |
+| `TokenKeyIdInvalid` | `401011` | 401 | 令牌密钥标识无效（`kid` 无法解析） |
 | `EncryptError` | `500100` | 500 | 签发失败（对应 `JWT::encode()` 抛出的异常） |
 | `SecretMissing` | `500101` | 500 | 未设置 JWT 密钥（对应 `InvalidArgumentException`） |
 | `UnexpectedError` | `500103` | 500 | 认证处理异常 |
 | `SecretTooShort` | `500104` | 500 | JWT 密钥短于 32 字节 |
-| `DomainConfigError` | `500102` | 500 | 刷新阈值不小于令牌有效期等配置错误 |
+| `DomainConfigError` | `500102` | 500 | 配置类型错误，或刷新阈值不小于令牌有效期 |
+| `CacheError` | `500105` | 500 | 黑名单缓存读写失败 |
 
 `Parse()` 抛出 `think\Exception\JwtException`：
 

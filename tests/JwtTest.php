@@ -368,6 +368,81 @@ final class JwtTest extends TestCase
         }
     }
 
+    public function testCacheFailureReturnsCacheErrorCode(): void
+    {
+        $jwt = new class(['secret' => self::SECRET]) extends TestableJwt {
+            protected function cacheGet(string $key): mixed
+            {
+                throw new \RuntimeException('redis down');
+            }
+
+            protected function cachePut(string $key, mixed $value, int $ttl): void
+            {
+                throw new \RuntimeException('redis down');
+            }
+        };
+
+        $res = $jwt->Check($jwt->getToken());
+        $this->assertSame(500105, $res['code']);
+        $this->assertSame('黑名单缓存异常', $res['message']);
+    }
+
+    public function testNonArrayConfigThrowsDomainConfigError(): void
+    {
+        try {
+            new TestableJwt('bad-config');
+            $this->fail('非数组配置应抛出异常');
+        } catch (JwtException $e) {
+            $this->assertSame(JwtErrorCode::DomainConfigError->value, $e->getCode());
+        }
+    }
+
+    public function testInvalidSecretTypeThrowsDomainConfigError(): void
+    {
+        try {
+            new TestableJwt(['secret' => ['array']]);
+            $this->fail('非字符串密钥应抛出异常');
+        } catch (JwtException $e) {
+            $this->assertSame(JwtErrorCode::DomainConfigError->value, $e->getCode());
+        }
+    }
+
+    public function testAlgorithmMismatchReturnsAlgorithmCode(): void
+    {
+        $jwt   = $this->jwt();
+        $parts = explode('.', JWT::encode([
+            'nbf'     => time(),
+            'exp'     => time() + 3600,
+            'jwt_ide' => 'algorithm-id',
+            'data'    => ['user_id' => 1],
+        ], self::SECRET, 'HS256'));
+
+        $header        = json_decode(base64_decode(strtr($parts[0], '-_', '+/')), true);
+        $header['alg'] = 'HS512';
+        $parts[0]      = rtrim(strtr(base64_encode((string) json_encode($header)), '+/', '-_'), '=');
+        $token         = implode('.', $parts);
+
+        try {
+            $jwt->Parse($token);
+            $this->fail('算法不匹配应抛出异常');
+        } catch (JwtException $e) {
+            $this->assertSame(JwtErrorCode::TokenAlgorithmInvalid->value, $e->getCode());
+        }
+    }
+
+    public function testKeyIdErrorMapsToKeyIdCode(): void
+    {
+        $jwt = new class(['secret' => self::SECRET]) extends TestableJwt {
+            public function classify(\Throwable $e): JwtException
+            {
+                return $this->decodeError(JwtErrorCode::InvalidToken, $e);
+            }
+        };
+
+        $e = $jwt->classify(new \UnexpectedValueException('"kid" invalid, unable to lookup correct key'));
+        $this->assertSame(JwtErrorCode::TokenKeyIdInvalid->value, $e->getCode());
+    }
+
     private function jwt(int $refreshThreshold = 36000, int $ttl = 604800): TestableJwt
     {
         return new TestableJwt([
