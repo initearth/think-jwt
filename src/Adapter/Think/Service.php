@@ -14,9 +14,14 @@ use Initearth\ThinkJwt\Contracts\TokenManager;
 use Initearth\ThinkJwt\Contracts\TokenStore;
 use Initearth\ThinkJwt\Domain\HeaderInspector;
 use Initearth\ThinkJwt\Domain\TokenDecoder;
+use Initearth\ThinkJwt\Enums\JwtErrorCode;
 use Initearth\ThinkJwt\Infrastructure\RandomIdGenerator;
 use Initearth\ThinkJwt\Infrastructure\SystemClock;
 use Initearth\ThinkJwt\Infrastructure\ThinkCacheTokenStore;
+use Initearth\ThinkResponse\Contracts\Formatter as FormatterContract;
+use Initearth\ThinkResponse\Response as ThinkResponseResponse;
+use Initearth\ThinkResponse\Support\Formatter;
+use Initearth\ThinkResponse\Value\ResponseConfig;
 use RuntimeException;
 use think\App;
 use think\Config;
@@ -50,6 +55,34 @@ final class Service extends ThinkService
 
     public function boot(): void
     {
+        $config = $this->app->make('config');
+        if (!$config instanceof Config) {
+            return;
+        }
+
+        /** @var array<string, mixed> $response */
+        $response = (array) $config->get('response', []);
+        $configured = $response['enum'] ?? null;
+        $enums = is_array($configured)
+            ? array_values($configured)
+            : ($configured === null || $configured === '' ? [] : [$configured]);
+
+        if (!in_array(JwtErrorCode::class, $enums, true)) {
+            $enums[] = JwtErrorCode::class;
+        }
+
+        $response['enum'] = $enums;
+        $config->set($response, 'response');
+
+        $this->app->bind(FormatterContract::class, static fn (): FormatterContract => new Formatter(ResponseConfig::fromArray($response)));
+        $this->app->bind(ThinkResponseResponse::class, static function (App $app): ThinkResponseResponse {
+            $formatter = $app->make(FormatterContract::class);
+            if (!$formatter instanceof FormatterContract) {
+                throw new RuntimeException('Unable to resolve the response formatter.');
+            }
+
+            return new ThinkResponseResponse($formatter);
+        });
     }
 
     private static function tokenExtractor(App $app): TokenExtractor

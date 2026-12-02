@@ -84,7 +84,7 @@ final readonly class JwtService
         try {
             return $operation();
         } catch (JwtException $e) {
-            return Result::failure($e->errorCode, $e->getMessage());
+            return Result::failure($e->errorCode);
         } catch (Throwable) {
             return Result::failure(JwtErrorCode::UnexpectedError);
         }

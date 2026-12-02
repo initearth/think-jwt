@@ -14,33 +14,12 @@
             "homepage": "https://github.com/initearth"
         }
     ],
-    "repositories": [
-        {
-            "type": "path",
-            "url": "../think-response",
-            "options": {
-                "symlink": true,
-                "versions": {
-                    "initearth/think-response": "1.3.0"
-                }
-            }
-        },
-        {
-            "type": "path",
-            "url": "../think-enum",
-            "options": {
-                "symlink": true,
-                "versions": {
-                    "initearth/think-enum": "1.0.0"
-                }
-            }
-        }
-    ],
     "require": {
         "php": ">=8.4",
         "topthink/framework": "^8.1",
         "firebase/php-jwt": "^7.2",
-        "initearth/think-response": "^1.3"
+        "initearth/think-enum": "^3.1",
+        "initearth/think-response": "^3.0"
     },
     "require-dev": {
         "phpunit/phpunit": "^11.5",

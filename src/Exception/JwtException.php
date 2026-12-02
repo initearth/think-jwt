@@ -15,11 +15,7 @@ final class JwtException extends RuntimeException
         string $message = '',
         ?Throwable $previous = null,
     ) {
-        parent::__construct(
-            $message !== '' ? $message : $errorCode->message(),
-            $errorCode->code(),
-            $previous,
-        );
+        parent::__construct($message, $errorCode->code(), $previous);
     }
 
     public static function of(JwtErrorCode $code, ?Throwable $previous = null, string $message = ''): self

@@ -5,7 +5,14 @@ declare(strict_types=1);
 namespace Tests;
 
 use Firebase\JWT\JWT;
+use Initearth\ThinkEnum\Support\Contracts\DescribableEnum;
+use Initearth\ThinkEnum\Support\Contracts\EnhancedEnum;
+use Initearth\ThinkResponse\Contracts\DescribedEnum;
+use Initearth\ThinkResponse\Contracts\Formatter;
 use Initearth\ThinkResponse\Contracts\ResponsiveException;
+use Initearth\ThinkResponse\Enums\ResponseStatus;
+use Initearth\ThinkResponse\Support\Formatter as ResponseFormatter;
+use Initearth\ThinkResponse\Value\ResponseConfig;
 use Initearth\ThinkJwt\Adapter\Think\BearerTokenExtractor;
 use Initearth\ThinkJwt\Adapter\Think\Middleware\Authenticate;
 use Initearth\ThinkJwt\Adapter\ThinkResponse\ResponsiveJwtException;
@@ -30,15 +37,25 @@ final class JwtTest extends TestCase
     public function testErrorCodeContractIsDerivedFromCodePrefix(): void
     {
         self::assertSame(200, JwtErrorCode::Success->httpStatus());
-        self::assertSame('success', JwtErrorCode::Success->status());
+        self::assertSame(ResponseStatus::Success, JwtErrorCode::Success->status());
         self::assertTrue(JwtErrorCode::TokenRefreshed->isSuccess());
 
         self::assertSame(401, JwtErrorCode::TokenExpired->httpStatus());
-        self::assertSame('error', JwtErrorCode::TokenExpired->status());
+        self::assertSame(ResponseStatus::Error, JwtErrorCode::TokenExpired->status());
         self::assertFalse(JwtErrorCode::TokenExpired->isSuccess());
 
         self::assertSame(500, JwtErrorCode::CacheError->httpStatus());
-        self::assertSame('fail', JwtErrorCode::CacheError->status());
+        self::assertSame(ResponseStatus::Fail, JwtErrorCode::CacheError->status());
+    }
+
+    public function testErrorCodeImplementsSharedEnumAndDescriptionContracts(): void
+    {
+        self::assertInstanceOf(DescribableEnum::class, JwtErrorCode::TokenExpired);
+        self::assertInstanceOf(EnhancedEnum::class, JwtErrorCode::TokenExpired);
+        self::assertInstanceOf(DescribedEnum::class, JwtErrorCode::TokenExpired);
+        self::assertSame(JwtErrorCode::TokenExpired, JwtErrorCode::fromValue(401006));
+        self::assertSame('令牌已过期', JwtErrorCode::TokenExpired->description());
+        self::assertSame('令牌已过期', JwtErrorCode::TokenExpired->responseDescription());
     }
 
     public function testConfigIsBuiltFromTypedConfiguration(): void
@@ -239,7 +256,7 @@ final class JwtTest extends TestCase
         $result = $this->service()->verify('');
 
         self::assertSame(JwtErrorCode::TokenMissing, $result->code);
-        self::assertSame('未提供令牌', $result->message);
+        self::assertSame('', $result->message);
         self::assertNull($result->data);
     }
 
@@ -256,20 +273,36 @@ final class JwtTest extends TestCase
 
     public function testRendererProducesStandardFiveFieldStructure(): void
     {
-        $renderer = new ResultRenderer();
+        $renderer = new ResultRenderer($this->formatter());
         $success = $this->service()->issue('user-1');
         $payload = $renderer->toArray($success);
 
         self::assertSame(['status', 'code', 'message', 'data', 'error'], array_keys($payload));
         self::assertSame('success', $payload['status']);
         self::assertSame(200000, $payload['code']);
+        self::assertSame('操作成功', $payload['message']);
         self::assertIsArray($payload['data']);
         self::assertIsObject($payload['error']);
 
         $failure = $renderer->toArray($this->service()->verify(''));
         self::assertSame('error', $failure['status']);
         self::assertSame(401005, $failure['code']);
+        self::assertSame('未提供令牌', $failure['message']);
         self::assertIsObject($failure['data']);
+    }
+
+    public function testRendererHonoursThinkResponseFormatterConfig(): void
+    {
+        $formatter = new ResponseFormatter(ResponseConfig::fromArray([
+            'enum'   => JwtErrorCode::class,
+            'fields' => ['message' => ['show' => true, 'alias' => 'msg']],
+        ]));
+
+        $payload = (new ResultRenderer($formatter))->toArray($this->service()->verify(''));
+
+        self::assertArrayHasKey('msg', $payload);
+        self::assertArrayNotHasKey('message', $payload);
+        self::assertSame('未提供令牌', $payload['msg']);
     }
 
     public function testResponsiveExceptionUsesBusinessCode(): void
@@ -278,7 +311,7 @@ final class JwtTest extends TestCase
 
         self::assertInstanceOf(ResponsiveException::class, $exception);
         self::assertSame(401006, $exception->responseCode());
-        self::assertSame('令牌已过期', $exception->responseMessage());
+        self::assertNull($exception->responseMessage());
     }
 
     public function testBearerExtractorReadsAuthorizationHeader(): void
@@ -343,6 +376,13 @@ final class JwtTest extends TestCase
     private function service(): JwtService
     {
         return new JwtService($this->manager());
+    }
+
+    private function formatter(): Formatter
+    {
+        return new ResponseFormatter(ResponseConfig::fromArray([
+            'enum' => JwtErrorCode::class,
+        ]));
     }
 
     private function manager(?Clock $clock = null, ?InMemoryTokenStore $store = null, string $issuer = 'think-jwt'): TokenManager

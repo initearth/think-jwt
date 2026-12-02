@@ -4,51 +4,34 @@ declare(strict_types=1);
 
 namespace Initearth\ThinkJwt\Adapter\ThinkResponse;
 
+use Initearth\ThinkResponse\Contracts\Formatter as FormatterContract;
+use Initearth\ThinkResponse\Http\JsonResponse;
 use Initearth\ThinkJwt\Contracts\Result;
-use think\Response as ThinkResponse;
 
 final readonly class ResultRenderer
 {
+    public function __construct(private FormatterContract $formatter)
+    {
+    }
+
     /**
-     * 生成与 think-response 一致的五字段结构，不依赖其可变内部实现。
-     *
      * @return array<string, mixed>
      */
     public function toArray(Result $result): array
     {
-        return [
-            'status'  => $result->code->status(),
-            'code'    => $result->code->code(),
-            'message' => $result->message,
-            'data'    => $this->normalizeData($result->data),
-            'error'   => $this->normalizeError($result->error),
-        ];
+        return $this->formatter->format(
+            $result->data,
+            $result->message,
+            $result->code,
+            $result->error,
+            !$result->code->isSuccess(),
+        );
     }
 
-    public function render(Result $result): ThinkResponse
+    public function render(Result $result): JsonResponse
     {
-        return ThinkResponse::create($this->toArray($result), 'json', $result->code->httpStatus());
-    }
-
-    private function normalizeData(mixed $data): mixed
-    {
-        if ($data === null || $data === '' || $data === []) {
-            return (object) [];
-        }
-
-        return $data;
-    }
-
-    private function normalizeError(mixed $error): mixed
-    {
-        if ($error === null || $error === '' || $error === []) {
-            return (object) [];
-        }
-
-        if (is_string($error)) {
-            return ['message' => $error];
-        }
-
-        return $error;
+        return $result->code->isSuccess()
+            ? $this->formatter->success($result->data, $result->message, $result->code)
+            : $this->formatter->fail($result->message, $result->code, $result->error);
     }
 }

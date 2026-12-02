@@ -4,10 +4,20 @@ declare(strict_types=1);
 
 namespace Initearth\ThinkJwt\Enums;
 
+use Initearth\ThinkEnum\Support\Contracts\EnhancedEnum;
+use Initearth\ThinkEnum\Support\Contracts\TranslationProvider;
+use Initearth\ThinkEnum\Support\I18n\ThinkLangProvider;
+use Initearth\ThinkEnum\Support\Key\EnumTranslationKey;
+use Initearth\ThinkEnum\Support\Traits\EnumEnhance;
+use Initearth\ThinkResponse\Contracts\DescribedEnum;
+use Initearth\ThinkResponse\Enums\ResponseStatus;
+use Initearth\ThinkResponse\Support\ResponseCode as ResponseCodeSupport;
 use Initearth\ThinkJwt\Contracts\ResponseCode;
 
-enum JwtErrorCode: int implements ResponseCode
+enum JwtErrorCode: int implements ResponseCode, EnhancedEnum, DescribedEnum
 {
+    use EnumEnhance;
+
     case Success              = 200000;
     case TokenRefreshed       = 200102;
     case TokenLoggedOut       = 200103;
@@ -41,29 +51,54 @@ enum JwtErrorCode: int implements ResponseCode
 
     public function httpStatus(): int
     {
-        return intdiv($this->value, 1000);
+        return ResponseCodeSupport::httpStatus($this);
     }
 
-    public function status(): string
+    public function status(): ResponseStatus
     {
-        return match (true) {
-            $this->httpStatus() >= 500 => 'fail',
-            $this->httpStatus() >= 400 => 'error',
-            default => 'success',
-        };
+        return ResponseCodeSupport::status($this);
     }
 
     public function isSuccess(): bool
     {
-        return intdiv($this->value, 100000) === 2;
+        return $this->status() === ResponseStatus::Success;
     }
 
-    public function message(): string
+    public function responseDescription(string $locale = 'enums'): string
     {
-        return self::messages()[$this->value] ?? '认证失败';
+        return $this->description($locale);
+    }
+
+    protected function translationProvider(): TranslationProvider
+    {
+        return new class implements TranslationProvider {
+            public function translate(string $key): ?string
+            {
+                $translated = (new ThinkLangProvider())->translate($key);
+                if ($translated !== null) {
+                    return $translated;
+                }
+
+                foreach (JwtErrorCode::cases() as $case) {
+                    $suffix = '.' . JwtErrorCode::class . '.' . EnumTranslationKey::valueKey($case->value);
+                    if (str_contains($key, $suffix)) {
+                        return JwtErrorCode::messages()[$case->value] ?? null;
+                    }
+                }
+
+                return null;
+            }
+
+            public function cacheKey(): string
+            {
+                return 'jwt-builtin|' . (new ThinkLangProvider())->cacheKey();
+            }
+        };
     }
 
     /**
+     * 内置兜底文案，应用可通过 enums 语言包覆盖。
+     *
      * @return array<int, string>
      */
     public static function messages(): array

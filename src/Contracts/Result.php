@@ -8,7 +8,7 @@ final readonly class Result
 {
     public function __construct(
         public ResponseCode $code,
-        public string $message,
+        public string $message = '',
         public mixed $data = null,
         public mixed $error = null,
     ) {
@@ -16,11 +16,11 @@ final readonly class Result
 
     public static function success(ResponseCode $code, mixed $data = null, string $message = ''): self
     {
-        return new self($code, $message !== '' ? $message : $code->message(), $data);
+        return new self($code, $message, $data);
     }
 
     public static function failure(ResponseCode $code, string $message = '', mixed $error = null): self
     {
-        return new self($code, $message !== '' ? $message : $code->message(), null, $error);
+        return new self($code, $message, null, $error);
     }
 }

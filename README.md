@@ -4,20 +4,22 @@
 
 核心设计：
 
-- 核心层不依赖 `think-response`，只返回强类型 `Result` / `AuthContext`。
+- 核心认证逻辑只返回强类型 `Result` / `AuthContext`，认证流程不感知 HTTP 响应细节。
+- 业务码枚举 `JwtErrorCode` 同时是 `think-enum` 增强枚举与 `think-response` 描述枚举，消息由统一契约提供。
+- 响应由 `think-response` 的 `Formatter` 渲染；字段别名、`error_code` 策略与消息解析链全部生效。
 - 认证模型采用 **短 Access Token + 独立 Refresh Token + 轮换检测**。
 - 密钥环支持多密钥与平滑轮换，显式校验 `alg` / `kid`，不依赖异常消息文本。
 - Claims 使用 `jti / sid / sub / iat / nbf / exp / abs / iss / aud` 标准声明。
-- 响应结构由 `think-response` 适配层统一渲染为 `status / code / message / data / error`。
 
 ## 环境要求
 
-| 依赖 | 版本 |
-| --- | --- |
-| PHP | `>=8.4` |
-| topthink/framework | `^8.1` |
-| firebase/php-jwt | `^7.2` |
-| initearth/think-response | `^1.3` |
+| 依赖 | 版本 | 说明 |
+| --- | --- | --- |
+| PHP | `>=8.4` | |
+| topthink/framework | `^8.1` | |
+| firebase/php-jwt | `^7.2` | |
+| initearth/think-response | `^3.0` | 响应与异常渲染层 |
+| initearth/think-enum | `^3.1` | 枚举与多语言底座 |
 
 ## 安装
 
@@ -69,6 +71,8 @@ return [
 
 所有应用方法返回 `Initearth\ThinkJwt\Contracts\Result`，不再返回数组、不再抛出给控制器处理。
 
+`Result` 只携带业务码、可选自定义消息、数据和错误；默认消息由响应层根据业务码解析。`ResultRenderer` 由容器注入 `think-response` 的 `Formatter`。
+
 ```php
 use Initearth\ThinkJwt\Adapter\Think\Facade\Jwt;
 use Initearth\ThinkJwt\Adapter\ThinkResponse\ResultRenderer;
@@ -115,13 +119,13 @@ return [
 
 ## 业务码
 
-业务码为六位整数，前三位即 HTTP 状态码。
+业务码为六位整数，前三位即 HTTP 状态码。`ResponseCode::status()` 返回 `Initearth\ThinkResponse\Enums\ResponseStatus`。
 
-| 范围 | 含义 | `status` |
-| --- | --- | --- |
-| `200xxx` | 成功 | `success` |
-| `401xxx` | 认证失败 | `error` |
-| `500xxx` | 服务端异常 | `fail` |
+| 范围 | 含义 | `status()` | 输出 `status` |
+| --- | --- | --- | --- |
+| `200xxx` | 成功 | `ResponseStatus::Success` | `success` |
+| `401xxx` | 认证失败 | `ResponseStatus::Error` | `error` |
+| `500xxx` | 服务端异常 | `ResponseStatus::Fail` | `fail` |
 
 主要错误码：
 
@@ -142,6 +146,26 @@ return [
 | `401013` | 刷新令牌被复用 |
 | `401014` / `401015` | issuer / audience 不匹配 |
 | `500100` ~ `500104` | 签发、密钥、配置、存储、未知异常 |
+
+消息文案内置于 `JwtErrorCode::messages()`，并遵循 `think-enum` 的 `enums` 语言包键约定。应用可在语言包中覆盖：
+
+```php
+// lang/zh-cn/enums.php（需开启 ThinkPHP 的 allow_group）
+return [
+    'enums' => [
+        \Initearth\ThinkJwt\Enums\JwtErrorCode::class . '.i:401006' => '登录状态已过期，请重新登录',
+    ],
+];
+```
+
+## 与 think-response / think-enum 的闭环
+
+- 依赖链：`think-jwt` 同时依赖 `think-response` 与 `think-enum`，`think-response` 也依赖 `think-enum`，三者共享 PHP 8.4 / ThinkPHP 8.1 基线。
+- 错误码：`ResponseCode` 基于 `DescribableEnum` 并约束 `BackedEnum`；`JwtErrorCode` 同时实现 `EnhancedEnum` 与 `DescribedEnum`，`status()` 返回 `ResponseStatus`，避免字符串状态漂移。
+- 自动注册：服务启动时把 `JwtErrorCode::class` 追加到 `response.enum`，无需应用手工登记；已有枚举配置会被保留。
+- 响应渲染：`ResultRenderer` 直接调用 `Formatter::format()` / `success()` / `fail()`，字段别名、`error_code`、`strict_code` 与数据归一化规则均由 `think-response` 控制。
+- 异常渲染：`ResponsiveJwtException` 在未显式传消息时返回 `null`，让 `think-response` 异常处理器按业务码解析消息；`401xxx` / `500xxx` 均通过其码值校验。
+- 消息优先级：显式消息 → `enums` 语言包 → `JwtErrorCode` 内置文案 → `think-response` 默认消息。
 
 ## 架构
 

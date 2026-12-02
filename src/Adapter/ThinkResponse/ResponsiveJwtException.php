@@ -14,7 +14,7 @@ final class ResponsiveJwtException extends RuntimeException implements Responsiv
         private readonly ResponseCode $errorCode,
         string $message = '',
     ) {
-        parent::__construct($message !== '' ? $message : $errorCode->message(), $errorCode->code());
+        parent::__construct($message, $errorCode->code());
     }
 
     public static function fromCode(ResponseCode $code, string $message = ''): self
@@ -27,8 +27,8 @@ final class ResponsiveJwtException extends RuntimeException implements Responsiv
         return $this->errorCode->code();
     }
 
-    public function responseMessage(): string
+    public function responseMessage(): ?string
     {
-        return $this->getMessage();
+        return $this->getMessage() !== '' ? $this->getMessage() : null;
     }
 }
