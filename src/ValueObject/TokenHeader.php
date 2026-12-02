@@ -6,11 +6,11 @@ namespace Initearth\ThinkJwt\ValueObject;
 
 use Initearth\ThinkJwt\Enums\Algorithm;
 
-final readonly class TokenHeader
+final class TokenHeader
 {
     public function __construct(
-        public Algorithm $algorithm,
-        public string $keyId,
+        public private(set) Algorithm $algorithm,
+        public private(set) string $keyId,
     ) {
     }
 }

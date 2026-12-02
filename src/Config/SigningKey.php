@@ -6,13 +6,28 @@ namespace Initearth\ThinkJwt\Config;
 
 use Initearth\ThinkJwt\Enums\Algorithm;
 
-final readonly class SigningKey
+final class SigningKey
 {
+    public bool $symmetric {
+        get => $this->algorithm->requiresSymmetricSecret();
+    }
+
     public function __construct(
-        public string $id,
-        public Algorithm $algorithm,
-        public string $secret,
-        public string $verificationKey,
+        public private(set) string $id,
+        public private(set) Algorithm $algorithm,
+        public private(set) string $secret,
+        public private(set) string $verificationKey,
     ) {
+    }
+
+    public function verificationKeyBytes(): string
+    {
+        if ($this->algorithm !== Algorithm::EdDSA) {
+            return $this->verificationKey;
+        }
+
+        $decoded = base64_decode(strtr($this->verificationKey, '-_', '+/'), true);
+
+        return $decoded === false ? '' : $decoded;
     }
 }

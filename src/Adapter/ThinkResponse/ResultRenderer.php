@@ -26,16 +26,19 @@ final readonly class ResultRenderer
     }
 
     /**
-     * @return array<string, mixed>
+     * @return array<string, JsonValue>
      */
     public function toArray(Result $result): array
     {
-        return $this->arrayFormatter->format(
+        /** @var array<string, JsonValue> $formatted */
+        $formatted = $this->arrayFormatter->format(
             $result->data,
             $result->message,
             $result->code,
             $result->error,
         );
+
+        return $formatted;
     }
 
     public function render(Result $result): JsonResponse

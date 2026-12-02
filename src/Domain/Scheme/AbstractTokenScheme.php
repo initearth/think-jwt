@@ -28,11 +28,11 @@ abstract readonly class AbstractTokenScheme implements TokenScheme
 
     public function supportsRefresh(): bool
     {
-        return $this->mode() === TokenMode::AccessRefresh;
+        return $this->mode()->supportsRefresh();
     }
 
     /**
-     * @param array<string, mixed> $data
+     * @param array<string, JsonValue> $data
      */
     protected function accessClaims(
         string $subject,

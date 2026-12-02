@@ -12,73 +12,73 @@ use Initearth\ThinkJwt\Exception\JwtException;
 use OpenSSLAsymmetricKey;
 use Throwable;
 
-final readonly class JwtConfig
+final class JwtConfig
 {
+    public bool $refreshEnabled {
+        get => $this->mode === TokenMode::AccessRefresh;
+    }
+
     public function __construct(
-        public KeyRing $keys,
-        public int $accessTtl,
-        public int $refreshTtl,
-        public int $absoluteSessionTtl,
-        public int $leeway,
-        public string $issuer,
-        public string $audience,
-        public TokenMode $mode,
-        public string $atomicClaimDriver,
+        public private(set) KeyRing $keys,
+        public private(set) int $accessTtl,
+        public private(set) int $refreshTtl,
+        public private(set) int $absoluteSessionTtl,
+        public private(set) int $leeway,
+        public private(set) string $issuer,
+        public private(set) string $audience,
+        public private(set) TokenMode $mode,
+        public private(set) AtomicClaimDriverType $atomicClaimDriver,
     ) {
-        if ($accessTtl <= 0 || $refreshTtl <= 0 || $absoluteSessionTtl <= 0 || $leeway < 0) {
-            throw JwtException::of(JwtErrorCode::ConfigInvalid);
-        }
-        if ($issuer === '' || $audience === '') {
-            throw JwtException::of(JwtErrorCode::ConfigInvalid);
-        }
-        if ($mode === TokenMode::AccessOnly && $absoluteSessionTtl < $accessTtl) {
-            throw JwtException::of(JwtErrorCode::ConfigInvalid);
-        }
-        if ($mode === TokenMode::AccessRefresh
-            && ($refreshTtl <= $accessTtl || $absoluteSessionTtl < $refreshTtl)) {
+        $ttlRelationsValid = match ($mode) {
+            TokenMode::AccessOnly => $absoluteSessionTtl >= $accessTtl,
+            TokenMode::AccessRefresh => $refreshTtl > $accessTtl && $absoluteSessionTtl >= $refreshTtl,
+        };
+
+        if ($accessTtl <= 0 || $refreshTtl <= 0 || $absoluteSessionTtl <= 0
+            || $leeway < 0 || $issuer === '' || $audience === '' || !$ttlRelationsValid) {
             throw JwtException::of(JwtErrorCode::ConfigInvalid);
         }
     }
 
     /**
-     * @param array<string, mixed> $config
+     * @param array<string, JsonValue> $config
      */
     public static function fromArray(array $config): self
     {
         try {
             $activeId = self::stringValue($config['active_key_id'] ?? '');
-            $rawKeys = $config['keys'] ?? null;
+            $rawKeys  = $config['keys'] ?? null;
             if (!is_array($rawKeys) || $rawKeys === []) {
                 throw JwtException::of(JwtErrorCode::KeyInvalid);
             }
 
-            $mode = TokenMode::tryFrom(self::stringValue($config['token_mode'] ?? TokenMode::AccessOnly->value));
-            if ($mode === null) {
-                throw JwtException::of(JwtErrorCode::ConfigInvalid);
-            }
-            $atomicClaimDriver = strtolower(trim(self::stringValue($config['atomic_claim_driver'] ?? '')));
-            if (AtomicClaimDriverType::tryFrom($atomicClaimDriver) === null) {
+            $mode   = TokenMode::tryFrom(self::stringValue($config['token_mode'] ?? TokenMode::AccessOnly->value));
+            $driver = AtomicClaimDriverType::tryFrom(
+                strtolower(trim(self::stringValue($config['atomic_claim_driver'] ?? ''))),
+            );
+            if ($mode === null || $driver === null) {
                 throw JwtException::of(JwtErrorCode::ConfigInvalid);
             }
 
             $keys = [];
+            /** @var array<int|string, JsonValue> $rawKeys */
             foreach ($rawKeys as $id => $rawKey) {
                 if (!is_string($id) || $id === '' || !is_array($rawKey)) {
                     throw JwtException::of(JwtErrorCode::KeyInvalid);
                 }
 
+                /** @var array<string, JsonValue> $rawKey */
                 $algorithm = Algorithm::tryFrom(self::stringValue($rawKey['algorithm'] ?? ''));
-                $secret = self::stringValue($rawKey['secret'] ?? '');
+                $secret    = self::stringValue($rawKey['secret'] ?? '');
                 if ($algorithm === null || $secret === '') {
                     throw JwtException::of(JwtErrorCode::KeyInvalid);
                 }
 
-                $verificationKey = $algorithm->requiresSymmetricSecret()
-                    ? $secret
-                    : self::stringValue($rawKey['public_key'] ?? '');
+                $verificationKey = $algorithm->requiresVerificationKey()
+                    ? self::stringValue($rawKey['public_key'] ?? '')
+                    : $secret;
 
                 self::validateKey($algorithm, $secret, $verificationKey);
-
                 $keys[$id] = new SigningKey($id, $algorithm, $secret, $verificationKey);
             }
 
@@ -91,7 +91,7 @@ final readonly class JwtConfig
                 self::stringValue($config['issuer'] ?? ''),
                 self::stringValue($config['audience'] ?? ''),
                 $mode,
-                $atomicClaimDriver,
+                $driver,
             );
         } catch (JwtException $e) {
             throw $e;
@@ -102,100 +102,92 @@ final readonly class JwtConfig
 
     private static function validateKey(Algorithm $algorithm, string $secret, string $verificationKey): void
     {
-        if ($algorithm->requiresSymmetricSecret()) {
-            if (strlen($secret) < 32) {
-                throw JwtException::of(JwtErrorCode::KeyInvalid);
-            }
+        $valid = match ($algorithm) {
+            Algorithm::HS256 => strlen($secret) >= 32,
+            Algorithm::EdDSA => extension_loaded('sodium')
+                && strlen(self::decodeBase64Url($secret)) === 64
+                && strlen(self::decodeBase64Url($verificationKey)) === 32,
+            Algorithm::RS256 => self::validRsaPair($secret, $verificationKey),
+        };
 
-            return;
-        }
-
-        if ($secret === '' || $verificationKey === '') {
-            throw JwtException::of(JwtErrorCode::KeyInvalid);
-        }
-
-        if ($algorithm === Algorithm::EdDSA) {
-            if (!extension_loaded('sodium')) {
-                throw JwtException::of(JwtErrorCode::KeyInvalid);
-            }
-            if (strlen(self::decodeKeyMaterial($secret)) !== 64
-                || strlen(self::decodeKeyMaterial($verificationKey)) !== 32) {
-                throw JwtException::of(JwtErrorCode::KeyInvalid);
-            }
-
-            return;
-        }
-
-        $private = openssl_pkey_get_private($secret);
-        $public = openssl_pkey_get_public($verificationKey);
-        if (!$private instanceof OpenSSLAsymmetricKey || !$public instanceof OpenSSLAsymmetricKey) {
-            throw JwtException::of(JwtErrorCode::KeyInvalid);
-        }
-
-        $privateDetails = openssl_pkey_get_details($private);
-        $publicDetails = openssl_pkey_get_details($public);
-        if ($privateDetails === false || $publicDetails === false) {
-            throw JwtException::of(JwtErrorCode::KeyInvalid);
-        }
-
-        $privateKeyMaterial = $privateDetails['key'] ?? null;
-        $publicKeyMaterial = $publicDetails['key'] ?? null;
-        if (($privateDetails['type'] ?? null) !== OPENSSL_KEYTYPE_RSA
-            || ($publicDetails['type'] ?? null) !== OPENSSL_KEYTYPE_RSA
-            || ($privateDetails['bits'] ?? 0) < 2048
-            || ($publicDetails['bits'] ?? 0) < 2048
-            || !is_string($privateKeyMaterial)
-            || !is_string($publicKeyMaterial)
-            || !hash_equals($privateKeyMaterial, $publicKeyMaterial)) {
+        if (!$valid) {
             throw JwtException::of(JwtErrorCode::KeyInvalid);
         }
     }
 
-    private static function decodeKeyMaterial(string $key): string
+    private static function validRsaPair(string $secret, string $verificationKey): bool
     {
-        $lines = array_filter(explode("\n", $key));
+        if ($secret === '' || $verificationKey === '') {
+            return false;
+        }
+
+        $private = openssl_pkey_get_private($secret);
+        $public  = openssl_pkey_get_public($verificationKey);
+        if (!$private instanceof OpenSSLAsymmetricKey || !$public instanceof OpenSSLAsymmetricKey) {
+            return false;
+        }
+
+        $privateDetails = openssl_pkey_get_details($private);
+        $publicDetails  = openssl_pkey_get_details($public);
+        if ($privateDetails === false || $publicDetails === false) {
+            return false;
+        }
+
+        $privateKeyMaterial = $privateDetails['key'] ?? null;
+        $publicKeyMaterial  = $publicDetails['key'] ?? null;
+
+        return ($privateDetails['type'] ?? null) === OPENSSL_KEYTYPE_RSA
+            && ($publicDetails['type'] ?? null) === OPENSSL_KEYTYPE_RSA
+            && ($privateDetails['bits'] ?? 0) >= 2048
+            && ($publicDetails['bits'] ?? 0) >= 2048
+            && is_string($privateKeyMaterial)
+            && is_string($publicKeyMaterial)
+            && hash_equals($privateKeyMaterial, $publicKeyMaterial);
+    }
+
+    private static function decodeBase64Url(string $key): string
+    {
+        $lines   = array_filter(explode("\n", str_replace("\r", '', $key)));
         $encoded = (string) end($lines);
         $decoded = base64_decode(strtr($encoded, '-_', '+/'), true);
 
         return $decoded === false ? '' : $decoded;
     }
 
-    private static function stringValue(mixed $value): string
+    /**
+     * @param JsonValue|null $value
+     */
+    private static function stringValue(int|float|string|bool|array|object|null $value): string
     {
-        if (is_string($value)) {
-            return $value;
-        }
-        if (is_int($value) || is_float($value)) {
-            return (string) $value;
-        }
-
-        throw JwtException::of(JwtErrorCode::ConfigInvalid);
+        return match (true) {
+            is_string($value) => $value,
+            is_int($value), is_float($value) => (string) $value,
+            default => throw JwtException::of(JwtErrorCode::ConfigInvalid),
+        };
     }
 
-    private static function positiveInt(mixed $value): int
+    /**
+     * @param JsonValue|null $value
+     */
+    private static function positiveInt(int|float|string|bool|array|object|null $value): int
     {
-        if (is_int($value) && $value > 0) {
-            return $value;
-        }
-        if (is_string($value) && ctype_digit($value) && (int) $value > 0) {
-            return (int) $value;
-        }
-
-        throw JwtException::of(JwtErrorCode::ConfigInvalid);
+        return match (true) {
+            is_int($value) && $value > 0 => $value,
+            is_string($value) && ctype_digit($value) && (int) $value > 0 => (int) $value,
+            default => throw JwtException::of(JwtErrorCode::ConfigInvalid),
+        };
     }
 
-    private static function nonNegativeInt(mixed $value): int
+    /**
+     * @param JsonValue|null $value
+     */
+    private static function nonNegativeInt(int|float|string|bool|array|object|null $value): int
     {
-        if ($value === null) {
-            return 0;
-        }
-        if (is_int($value) && $value >= 0) {
-            return $value;
-        }
-        if (is_string($value) && ctype_digit($value)) {
-            return (int) $value;
-        }
-
-        throw JwtException::of(JwtErrorCode::ConfigInvalid);
+        return match (true) {
+            $value === null => 0,
+            is_int($value) && $value >= 0 => $value,
+            is_string($value) && ctype_digit($value) => (int) $value,
+            default => throw JwtException::of(JwtErrorCode::ConfigInvalid),
+        };
     }
 }

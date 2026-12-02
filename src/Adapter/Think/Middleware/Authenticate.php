@@ -9,6 +9,7 @@ use Initearth\ThinkJwt\Adapter\ThinkResponse\ResponsiveJwtException;
 use Initearth\ThinkJwt\Application\JwtService;
 use Initearth\ThinkJwt\Contracts\TokenExtractor;
 use Initearth\ThinkJwt\Enums\JwtErrorCode;
+use LogicException;
 use think\Request;
 
 final readonly class Authenticate
@@ -19,15 +20,10 @@ final readonly class Authenticate
     ) {
     }
 
-    public function handle(Request $request, Closure $next): mixed
+    public function handle(Request $request, Closure $next): object
     {
-        $token = $this->extractor->extract();
-        if ($token === '') {
-            throw ResponsiveJwtException::fromCode(JwtErrorCode::TokenMissing);
-        }
-
-        $result = $this->service->verify($token);
-        if (!$result->code->isSuccess()) {
+        $result = $this->service->verify($this->extractor->extract($request));
+        if (!$result->successful) {
             throw ResponsiveJwtException::fromCode($result->code, $result->message);
         }
 
@@ -36,6 +32,11 @@ final readonly class Authenticate
             $request->__set('jwtClaims', $result->claims);
         }
 
-        return $next($request);
+        $response = $next($request);
+        if (!is_object($response)) {
+            throw new LogicException('JWT middleware expects the next handler to return an object.');
+        }
+
+        return $response;
     }
 }

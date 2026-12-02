@@ -32,7 +32,7 @@ final readonly class TokenManager implements TokenManagerContract
     }
 
     /**
-     * @param array<string, mixed> $data
+     * @param array<string, JsonValue> $data
      */
     public function issue(string $subject, array $data = []): TokenPair
     {
@@ -55,17 +55,15 @@ final readonly class TokenManager implements TokenManagerContract
 
     public function refresh(string $token): TokenPair
     {
-        if (!$this->scheme->supportsRefresh()) {
+        if (!$this->config->refreshEnabled) {
             throw JwtException::of(JwtErrorCode::RefreshDisabled);
         }
 
         $claims = $this->decoder->decode($token, TokenType::Refresh);
-        $now = $this->clock->now();
+        $now    = $this->clock->now();
 
-        if ($this->sessionStore->isSessionRevoked($claims->sessionId)) {
-            throw JwtException::of(JwtErrorCode::SessionRevoked);
-        }
-        if ($claims->absoluteExpiresAt <= $now) {
+        if ($this->sessionStore->isSessionRevoked($claims->sessionId)
+            || $claims->absoluteExpiresAt <= $now) {
             throw JwtException::of(JwtErrorCode::SessionRevoked);
         }
 
@@ -76,7 +74,7 @@ final readonly class TokenManager implements TokenManagerContract
             $claims->absoluteExpiresAt,
         );
 
-        // Keep the replay marker for as long as JWT::$leeway can still accept this token.
+        // 保留重放标记直到 leeway 不再接受该 token。
         $replayTtl = max(
             0,
             min($claims->absoluteExpiresAt, $claims->expiration + $this->config->leeway) - $now,
@@ -91,7 +89,7 @@ final readonly class TokenManager implements TokenManagerContract
     public function revoke(string $token): void
     {
         $claims = $this->decodeForRevocation($token);
-        $now = $this->clock->now();
+        $now    = $this->clock->now();
 
         $this->accessStore->revokeAccess($claims->jwtId, max(0, $claims->expiration - $now));
         $this->sessionStore->revokeSession($claims->sessionId, max(0, $claims->absoluteExpiresAt - $now));
@@ -102,7 +100,7 @@ final readonly class TokenManager implements TokenManagerContract
         try {
             return $this->decoder->decodeForRevocation($token, TokenType::Access);
         } catch (JwtException $e) {
-            if ($e->errorCode !== JwtErrorCode::TokenTypeInvalid || !$this->scheme->supportsRefresh()) {
+            if ($e->errorCode !== JwtErrorCode::TokenTypeInvalid || !$this->config->refreshEnabled) {
                 throw $e;
             }
 

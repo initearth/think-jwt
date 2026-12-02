@@ -22,7 +22,7 @@ final readonly class AccessRefreshScheme extends AbstractTokenScheme
     }
 
     /**
-     * @param array<string, mixed> $data
+     * @param array<string, JsonValue> $data
      */
     public function issue(
         string $subject,

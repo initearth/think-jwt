@@ -21,7 +21,7 @@ final class JwtAuth
     {
     }
 
-    public function handle(Request $request, Closure $next): mixed
+    public function handle(Request $request, Closure $next): object
     {
         return $this->authenticate->handle($request, $next);
     }

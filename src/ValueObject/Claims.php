@@ -9,30 +9,39 @@ use Initearth\ThinkJwt\Enums\JwtErrorCode;
 use Initearth\ThinkJwt\Enums\TokenMode;
 use Initearth\ThinkJwt\Enums\TokenType;
 use Initearth\ThinkJwt\Exception\JwtException;
+use stdClass;
 
-final readonly class Claims
+final class Claims
 {
+    public bool $isAccess {
+        get => $this->type->isAccess();
+    }
+
+    public bool $isRefresh {
+        get => $this->type->isRefresh();
+    }
+
     /**
-     * @param array<string, mixed> $data
+     * @param array<string, JsonValue> $data
      */
     public function __construct(
-        public string $subject,
-        public TokenType $type,
-        public TokenMode $mode,
-        public string $jwtId,
-        public string $sessionId,
-        public int $issuedAt,
-        public int $notBefore,
-        public int $expiration,
-        public int $absoluteExpiresAt,
-        public string $issuer,
-        public string $audience,
-        public array $data,
+        public private(set) string $subject,
+        public private(set) TokenType $type,
+        public private(set) TokenMode $mode,
+        public private(set) string $jwtId,
+        public private(set) string $sessionId,
+        public private(set) int $issuedAt,
+        public private(set) int $notBefore,
+        public private(set) int $expiration,
+        public private(set) int $absoluteExpiresAt,
+        public private(set) string $issuer,
+        public private(set) string $audience,
+        public private(set) array $data,
     ) {
     }
 
     /**
-     * @return array<string, mixed>
+     * @return array<string, JsonValue>
      */
     public function toPayload(): array
     {
@@ -52,20 +61,21 @@ final readonly class Claims
         ];
     }
 
-    public static function fromPayload(mixed $payload, JwtConfig $config): self
+    /**
+     * @param array<string, JsonValue>|object $payload
+     */
+    public static function fromPayload(array|object $payload, JwtConfig $config): self
     {
+        /** @var array<string, JsonValue> $values */
         $values = is_object($payload) ? (array) $payload : $payload;
-        if (!is_array($values)) {
-            throw JwtException::of(JwtErrorCode::PayloadInvalid);
-        }
 
-        $type = TokenType::tryFrom(self::stringValue($values['typ'] ?? null));
-        $mode = TokenMode::tryFrom(self::stringValue($values['mode'] ?? null));
-        $subject = self::stringValue($values['sub'] ?? null);
-        $jwtId = self::stringValue($values['jti'] ?? null);
+        $type      = TokenType::tryFrom(self::stringValue($values['typ'] ?? null));
+        $mode      = TokenMode::tryFrom(self::stringValue($values['mode'] ?? null));
+        $subject   = self::stringValue($values['sub'] ?? null);
+        $jwtId     = self::stringValue($values['jti'] ?? null);
         $sessionId = self::stringValue($values['sid'] ?? null);
-        $issuer = self::stringValue($values['iss'] ?? null);
-        $audience = self::stringValue($values['aud'] ?? null);
+        $issuer    = self::stringValue($values['iss'] ?? null);
+        $audience  = self::stringValue($values['aud'] ?? null);
 
         if ($type === null || $mode === null || $subject === '' || strlen($subject) > 256
             || self::isInvalidId($jwtId) || self::isInvalidId($sessionId)) {
@@ -78,9 +88,9 @@ final readonly class Claims
             throw JwtException::of(JwtErrorCode::AudienceInvalid);
         }
 
-        $issuedAt = self::intValue($values['iat'] ?? null);
-        $notBefore = self::intValue($values['nbf'] ?? null);
-        $expiration = self::intValue($values['exp'] ?? null);
+        $issuedAt          = self::intValue($values['iat'] ?? null);
+        $notBefore         = self::intValue($values['nbf'] ?? null);
+        $expiration        = self::intValue($values['exp'] ?? null);
         $absoluteExpiresAt = self::intValue($values['abs'] ?? null);
         if ($issuedAt <= 0 || $notBefore <= 0 || $expiration <= $notBefore
             || $absoluteExpiresAt < $expiration) {
@@ -88,13 +98,15 @@ final readonly class Claims
         }
 
         $data = $values['data'] ?? [];
-        if ($data instanceof \stdClass) {
+        if ($data instanceof stdClass) {
             $data = (array) $data;
         }
         if (!is_array($data)) {
             throw JwtException::of(JwtErrorCode::PayloadInvalid);
         }
 
+        /** @var array<string, JsonValue> $data */
+        /** @var array<string, JsonValue> $normalized */
         $normalized = [];
         foreach ($data as $key => $value) {
             $normalized[(string) $key] = $value;
@@ -116,12 +128,18 @@ final readonly class Claims
         );
     }
 
-    private static function stringValue(mixed $value): string
+    /**
+     * @param JsonValue|null $value
+     */
+    private static function stringValue(int|float|string|bool|array|object|null $value): string
     {
         return is_string($value) ? $value : '';
     }
 
-    private static function intValue(mixed $value): int
+    /**
+     * @param JsonValue|null $value
+     */
+    private static function intValue(int|float|string|bool|array|object|null $value): int
     {
         return is_int($value) ? $value : 0;
     }

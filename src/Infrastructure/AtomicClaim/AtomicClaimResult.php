@@ -4,16 +4,16 @@ declare(strict_types=1);
 
 namespace Initearth\ThinkJwt\Infrastructure\AtomicClaim;
 
+use Stringable;
+
 final class AtomicClaimResult
 {
-    public static function accepted(mixed $result): bool
+    public static function accepted(bool|string|object $result): bool
     {
-        if ($result === true || $result === 'OK') {
-            return true;
-        }
-
-        return is_object($result)
-            && method_exists($result, '__toString')
-            && (string) $result === 'OK';
+        return match (true) {
+            $result === true, $result === 'OK' => true,
+            $result instanceof Stringable => (string) $result === 'OK',
+            default => false,
+        };
     }
 }

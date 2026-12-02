@@ -9,6 +9,12 @@ use Initearth\ThinkJwt\Contracts\Clock;
 use Initearth\ThinkJwt\Contracts\RefreshReplayGuard;
 use Initearth\ThinkJwt\Contracts\SessionRevocationStore;
 
+/**
+ * 仅用于测试与单进程 CLI 的进程内存储。
+ *
+ * 该实现持有可变数组，禁止在 Think-Swoole 常驻内存容器中注册为单例；
+ * 生产环境请始终使用 ThinkCacheTokenStore。
+ */
 final class InMemoryTokenStore implements AccessRevocationStore, RefreshReplayGuard, SessionRevocationStore
 {
     /** @var array<string, int> */

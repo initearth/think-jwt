@@ -14,7 +14,7 @@ interface TokenScheme
     public function supportsRefresh(): bool;
 
     /**
-     * @param array<string, mixed> $data
+     * @param array<string, JsonValue> $data
      */
     public function issue(
         string $subject,

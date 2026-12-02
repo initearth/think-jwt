@@ -14,6 +14,10 @@ use Initearth\ThinkResponse\Contracts\DescribedEnum;
 use Initearth\ThinkResponse\Contracts\Formatter;
 use Initearth\ThinkResponse\Contracts\ResponsiveException;
 use Initearth\ThinkResponse\Enums\ResponseStatus;
+use Initearth\ThinkResponse\Support\Formatting\DataNormalizer;
+use Initearth\ThinkResponse\Support\Formatting\MessageResolver;
+use Initearth\ThinkResponse\Support\Formatting\PaginationFormatter;
+use Initearth\ThinkResponse\Support\Formatting\ResponseFactory;
 use Initearth\ThinkResponse\Support\Formatter as ResponseFormatter;
 use Initearth\ThinkResponse\Value\ResponseConfig;
 use Initearth\ThinkJwt\Adapter\Think\BearerTokenExtractor;
@@ -192,7 +196,7 @@ final class JwtTest extends TestCase
         self::assertSame(604800, $config->refreshTtl);
         self::assertSame(2592000, $config->absoluteSessionTtl);
         self::assertSame(TokenMode::AccessRefresh, $config->mode);
-        self::assertSame(AtomicClaimDriverType::PhpRedis->value, $config->atomicClaimDriver);
+        self::assertSame(AtomicClaimDriverType::PhpRedis, $config->atomicClaimDriver);
     }
 
     public function testConfigRejectsShortHmacSecret(): void
@@ -228,7 +232,7 @@ final class JwtTest extends TestCase
         $config = JwtConfig::fromArray($raw);
 
         self::assertSame(TokenMode::AccessOnly, $config->mode);
-        self::assertSame(AtomicClaimDriverType::PhpRedis->value, $config->atomicClaimDriver);
+        self::assertSame(AtomicClaimDriverType::PhpRedis, $config->atomicClaimDriver);
     }
 
     public function testConfigRejectsInvalidTokenMode(): void
@@ -293,7 +297,7 @@ final class JwtTest extends TestCase
 
         $context = $manager->verify($pair->accessToken);
 
-        self::assertSame('user-1', $context->subject());
+        self::assertSame('user-1', $context->subject);
         self::assertSame(['user_id' => 12], $context->data);
         self::assertSame($pair->sessionId, $context->claims->sessionId);
     }
@@ -305,7 +309,7 @@ final class JwtTest extends TestCase
 
         self::assertNull($pair->refreshToken);
         self::assertArrayNotHasKey('refresh_token', $pair->toArray());
-        self::assertSame('user-1', $manager->verify($pair->accessToken)->subject());
+        self::assertSame('user-1', $manager->verify($pair->accessToken)->subject);
 
         $manager->revoke($pair->accessToken);
 
@@ -390,8 +394,8 @@ final class JwtTest extends TestCase
             self::assertSame(JwtErrorCode::RefreshTokenReused, $e->errorCode);
         }
 
-        self::assertSame('user-1', $manager->verify($replacement->accessToken)->subject());
-        self::assertSame('user-1', $manager->verify($pair->accessToken)->subject());
+        self::assertSame('user-1', $manager->verify($replacement->accessToken)->subject);
+        self::assertSame('user-1', $manager->verify($pair->accessToken)->subject);
     }
 
     public function testRefreshWithinLeewayRotatesWithoutRevokingSession(): void
@@ -408,7 +412,7 @@ final class JwtTest extends TestCase
 
         self::assertNotSame($this->refreshTokenOf($pair), $this->refreshTokenOf($refreshed));
         self::assertSame($pair->sessionId, $refreshed->sessionId);
-        self::assertSame('user-1', $manager->verify($refreshed->accessToken)->subject());
+        self::assertSame('user-1', $manager->verify($refreshed->accessToken)->subject);
 
         try {
             $manager->refresh($this->refreshTokenOf($pair));
@@ -633,7 +637,7 @@ final class JwtTest extends TestCase
         $raw['active_key_id'] = 'new';
         $newManager = $this->managerForConfig(JwtConfig::fromArray($raw));
 
-        self::assertSame('user-1', $newManager->verify($oldPair->accessToken)->subject());
+        self::assertSame('user-1', $newManager->verify($oldPair->accessToken)->subject);
 
         $newPair = $newManager->issue('user-2');
 
@@ -720,15 +724,10 @@ final class JwtTest extends TestCase
 
     public function testRendererHonoursThinkResponseMessageConfig(): void
     {
-        $translations = $this->translations();
-        $formatter = new ResponseFormatter(
-            ResponseConfig::fromArray([
-                'enum'     => JwtErrorCode::class,
-                'messages' => [401005 => '配置覆盖消息'],
-            ]),
-            $translations,
-            $this->descriptions($translations),
-        );
+        $formatter = $this->formatter(ResponseConfig::fromArray([
+            'enum'     => JwtErrorCode::class,
+            'messages' => [401005 => '配置覆盖消息'],
+        ]));
 
         $payload = (new ResultRenderer($formatter))->toArray($this->service()->verify(''));
 
@@ -764,25 +763,25 @@ final class JwtTest extends TestCase
     {
         $request = $this->request('Bearer abc.def.ghi');
 
-        self::assertSame('abc.def.ghi', (new BearerTokenExtractor($request))->extract());
+        self::assertSame('abc.def.ghi', (new BearerTokenExtractor())->extract($request));
     }
 
     public function testBearerExtractorFallsBackToServerHeaders(): void
     {
         $http = new Request();
         $http->withServer(['HTTP_AUTHORIZATION' => 'bearer fallback-token']);
-        self::assertSame('fallback-token', (new BearerTokenExtractor($http))->extract());
+        self::assertSame('fallback-token', (new BearerTokenExtractor())->extract($http));
 
         $redirect = new Request();
         $redirect->withServer(['REDIRECT_HTTP_AUTHORIZATION' => 'Bearer redirected-token']);
-        self::assertSame('redirected-token', (new BearerTokenExtractor($redirect))->extract());
+        self::assertSame('redirected-token', (new BearerTokenExtractor())->extract($redirect));
     }
 
     public function testBearerExtractorRejectsNonBearerScheme(): void
     {
         $request = $this->request('Basic abc.def.ghi');
 
-        self::assertSame('', (new BearerTokenExtractor($request))->extract());
+        self::assertSame('', (new BearerTokenExtractor())->extract($request));
     }
 
     public function testMiddlewareInjectsAuthenticatedData(): void
@@ -792,7 +791,7 @@ final class JwtTest extends TestCase
         $pair = $manager->issue('user-1', ['user_id' => 12]);
         $request = $this->request('Bearer ' . $pair->accessToken);
 
-        $result = (new Authenticate($service, new BearerTokenExtractor($request)))->handle(
+        $result = (new Authenticate($service, new BearerTokenExtractor()))->handle(
             $request,
             static fn (Request $nextRequest): Request => $nextRequest,
         );
@@ -812,7 +811,7 @@ final class JwtTest extends TestCase
         $this->expectException(ResponsiveJwtException::class);
         $this->expectExceptionCode(JwtErrorCode::TokenMissing->code());
 
-        (new Authenticate($this->service(), new BearerTokenExtractor($request)))->handle(
+        (new Authenticate($this->service(), new BearerTokenExtractor()))->handle(
             $request,
             static fn (Request $nextRequest): Request => $nextRequest,
         );
@@ -947,28 +946,16 @@ final class JwtTest extends TestCase
 
         self::assertInstanceOf(
             PhpRedisAtomicClaimDriver::class,
-            $factory->create(AtomicClaimDriverType::PhpRedis->value, $cache, $clock),
+            $factory->create(AtomicClaimDriverType::PhpRedis, $cache, $clock),
         );
         self::assertInstanceOf(
             PredisAtomicClaimDriver::class,
-            $factory->create(AtomicClaimDriverType::Predis->value, $cache, $clock),
+            $factory->create(AtomicClaimDriverType::Predis, $cache, $clock),
         );
         self::assertInstanceOf(
             MemcachedAtomicClaimDriver::class,
-            $factory->create(AtomicClaimDriverType::Memcached->value, $cache, $clock),
+            $factory->create(AtomicClaimDriverType::Memcached, $cache, $clock),
         );
-        self::assertInstanceOf(
-            PredisAtomicClaimDriver::class,
-            $factory->create(' PREDIS ', $cache, $clock),
-        );
-    }
-
-    public function testAtomicClaimDriverFactoryRejectsUnsupportedDriver(): void
-    {
-        $this->expectException(JwtException::class);
-        $this->expectExceptionCode(JwtErrorCode::CacheError->code());
-
-        (new AtomicClaimDriverFactory())->create('file', $this->createMock(Cache::class));
     }
 
     public function testThinkCacheStoreSkipsClaimWithoutTtl(): void
@@ -1077,7 +1064,8 @@ final class JwtTest extends TestCase
 
         self::assertSame(JwtErrorCode::TokenExpired, $result->code);
         $context = $result->context;
-        self::assertInstanceOf(\Firebase\JWT\ExpiredException::class, $context);
+        self::assertInstanceOf(JwtException::class, $context);
+        self::assertSame(JwtErrorCode::TokenExpired, $context->errorCode);
     }
 
     public function testAudienceMismatchIsRejected(): void
@@ -1225,7 +1213,7 @@ final class JwtTest extends TestCase
         $raw['keys'] = $keys;
 
         $config = JwtConfig::fromArray($raw);
-        self::assertSame($publicKey, $config->keys->active()->verificationKey);
+        self::assertSame($publicKey, $config->keys->active->verificationKey);
 
         $manager = $this->managerForConfig($config, new MutableClock(1_700_000_000));
         $pair = $manager->issue('user-1', ['role' => 'admin']);
@@ -1319,12 +1307,12 @@ final class JwtTest extends TestCase
         $raw['keys'] = $keys;
 
         $config = JwtConfig::fromArray($raw);
-        self::assertSame($publicKey, $config->keys->active()->verificationKey);
+        self::assertSame($publicKey, $config->keys->active->verificationKey);
 
         $manager = $this->managerForConfig($config, new MutableClock(1_700_000_000));
         $pair = $manager->issue('user-1');
 
-        self::assertSame('user-1', $manager->verify($pair->accessToken)->subject());
+        self::assertSame('user-1', $manager->verify($pair->accessToken)->subject);
     }
 
     private function accessOnlyManager(
@@ -1422,14 +1410,19 @@ final class JwtTest extends TestCase
         return new EnumDescriptionResolver($provider ?? $this->translations(), new DescriptionCache());
     }
 
-    private function formatter(): Formatter
+    private function formatter(?ResponseConfig $config = null): Formatter
     {
+        $config       ??= ResponseConfig::fromArray(['enum' => JwtErrorCode::class]);
         $translations = $this->translations();
+        $descriptions = $this->descriptions($translations);
+        $normalizer   = new DataNormalizer($descriptions, $config);
 
         return new ResponseFormatter(
-            ResponseConfig::fromArray(['enum' => JwtErrorCode::class]),
-            $translations,
-            $this->descriptions($translations),
+            $config,
+            new MessageResolver($config, $translations, $descriptions),
+            $normalizer,
+            new PaginationFormatter($normalizer),
+            new ResponseFactory(new App(), $config),
         );
     }
 
@@ -1515,7 +1508,7 @@ final class JwtTest extends TestCase
     }
 
     /**
-     * @return array<string, mixed>
+     * @return array<string, JsonValue>
      */
     private function rawConfig(): array
     {

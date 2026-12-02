@@ -5,22 +5,23 @@ declare(strict_types=1);
 namespace Initearth\ThinkJwt\Application;
 
 use Initearth\ThinkJwt\Contracts\Result;
-use Initearth\ThinkJwt\Contracts\TokenExtractor;
 use Initearth\ThinkJwt\Contracts\TokenManager;
 use Initearth\ThinkJwt\Enums\JwtErrorCode;
 use Initearth\ThinkJwt\Exception\JwtException;
 use Throwable;
 
+/**
+ * 应用层门面：只依赖 TokenManager，不感知 HTTP 请求、容器或全局状态。
+ */
 final readonly class JwtService
 {
     public function __construct(
         private TokenManager $tokens,
-        private ?TokenExtractor $extractor = null,
     ) {
     }
 
     /**
-     * @param array<string, mixed> $data
+     * @param array<string, JsonValue> $data
      */
     public function issue(string $subject, array $data = []): Result
     {
@@ -32,9 +33,8 @@ final readonly class JwtService
         ));
     }
 
-    public function verify(?string $token = null): Result
+    public function verify(string $token): Result
     {
-        $token ??= $this->extractor?->extract() ?? '';
         if ($token === '') {
             return Result::failure(JwtErrorCode::TokenMissing);
         }
@@ -52,9 +52,8 @@ final readonly class JwtService
         });
     }
 
-    public function refresh(?string $token = null): Result
+    public function refresh(string $token): Result
     {
-        $token ??= $this->extractor?->extract() ?? '';
         if ($token === '') {
             return Result::failure(JwtErrorCode::TokenMissing);
         }
@@ -67,9 +66,8 @@ final readonly class JwtService
         ));
     }
 
-    public function revoke(?string $token = null): Result
+    public function revoke(string $token): Result
     {
-        $token ??= $this->extractor?->extract() ?? '';
         if ($token === '') {
             return Result::failure(JwtErrorCode::TokenMissing);
         }

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Initearth\ThinkJwt\Adapter\Think;
 
+use Initearth\ThinkJwt\Adapter\Think\Command\JwtSecretGenerate;
 use Initearth\ThinkJwt\Adapter\Think\Middleware\Authenticate;
 use Initearth\ThinkJwt\Adapter\ThinkResponse\ResultRenderer;
 use Initearth\ThinkJwt\Application\JwtService;
@@ -30,62 +31,64 @@ use RuntimeException;
 use think\App;
 use think\Cache;
 use think\Config;
-use think\Request;
 use think\Service as ThinkService;
 
+/**
+ * ThinkPHP 8.1 扩展注册入口（由 extra.think.services 自动发现）。
+ *
+ * register() 只做容器绑定；boot() 只做命令/事件等副作用注册。
+ */
 final class Service extends ThinkService
 {
     public function register(): void
     {
-        $this->app->bind(JwtConfig::class, static function (App $app): JwtConfig {
-            $config = $app->make('config');
-            if (!$config instanceof Config) {
-                throw new RuntimeException('ThinkPHP config service is unavailable.');
-            }
+        $app = $this->app;
 
-            /** @var array<string, mixed> $rawConfig */
+        $app->bind(JwtConfig::class, static function (App $app): JwtConfig {
+            $config = self::resolve($app, Config::class);
+
+            /** @var array<string, JsonValue> $rawConfig */
             $rawConfig = (array) $config->get('jwt', []);
 
             return JwtConfig::fromArray($rawConfig);
         });
 
-        $this->app->bind(Clock::class, SystemClock::class);
-        $this->app->bind(IdGenerator::class, RandomIdGenerator::class);
-        $this->app->bind(AtomicClaimDriver::class, static function (App $app): AtomicClaimDriver {
+        $app->bind(Clock::class, SystemClock::class);
+        $app->bind(IdGenerator::class, RandomIdGenerator::class);
+
+        $app->bind(AtomicClaimDriver::class, static function (App $app): AtomicClaimDriver {
             return (new AtomicClaimDriverFactory())->create(
-                self::jwtConfig($app)->atomicClaimDriver,
-                self::cache($app),
-                self::clock($app),
+                self::resolve($app, JwtConfig::class)->atomicClaimDriver,
+                self::resolve($app, Cache::class),
+                self::resolve($app, Clock::class),
             );
         });
-        $this->app->bind(ThinkCacheTokenStore::class, static function (App $app): ThinkCacheTokenStore {
-            $driver = $app->make(AtomicClaimDriver::class);
-            if (!$driver instanceof AtomicClaimDriver) {
-                throw new RuntimeException('Unable to resolve atomic claim driver.');
-            }
 
-            return new ThinkCacheTokenStore(self::cache($app), $driver);
+        $app->bind(ThinkCacheTokenStore::class, static function (App $app): ThinkCacheTokenStore {
+            return new ThinkCacheTokenStore(
+                self::resolve($app, Cache::class),
+                self::resolve($app, AtomicClaimDriver::class),
+            );
         });
-        $this->app->bind(
+
+        $app->bind(
             AccessRevocationStore::class,
-            static fn (App $app): AccessRevocationStore => self::tokenStore($app),
+            static fn (App $app): AccessRevocationStore => self::resolve($app, ThinkCacheTokenStore::class),
         );
-        $this->app->bind(
+        $app->bind(
             RefreshReplayGuard::class,
-            static fn (App $app): RefreshReplayGuard => self::tokenStore($app),
+            static fn (App $app): RefreshReplayGuard => self::resolve($app, ThinkCacheTokenStore::class),
         );
-        $this->app->bind(
+        $app->bind(
             SessionRevocationStore::class,
-            static fn (App $app): SessionRevocationStore => self::tokenStore($app),
+            static fn (App $app): SessionRevocationStore => self::resolve($app, ThinkCacheTokenStore::class),
         );
-        $this->app->bind(TokenScheme::class, static function (App $app): TokenScheme {
-            $config = self::jwtConfig($app);
-            $clock = self::clock($app);
-            $ids = $app->make(IdGenerator::class);
-            $decoder = self::decoder($app);
-            if (!$ids instanceof IdGenerator) {
-                throw new RuntimeException('Unable to resolve JWT id generator.');
-            }
+
+        $app->bind(TokenScheme::class, static function (App $app): TokenScheme {
+            $config  = self::resolve($app, JwtConfig::class);
+            $decoder = self::resolve($app, TokenDecoder::class);
+            $ids     = self::resolve($app, IdGenerator::class);
+            $clock   = self::resolve($app, Clock::class);
 
             return match ($config->mode) {
                 TokenMode::AccessOnly    => new AccessOnlyScheme($config, $clock, $ids, $decoder),
@@ -93,80 +96,34 @@ final class Service extends ThinkService
             };
         });
 
-        $this->app->bind(HeaderInspector::class, HeaderInspector::class);
-        $this->app->bind(TokenDecoder::class, TokenDecoder::class);
-        $this->app->bind(TokenManager::class, \Initearth\ThinkJwt\Domain\TokenManager::class);
-        $this->app->bind(TokenExtractor::class, static fn (App $app): TokenExtractor => self::tokenExtractor($app));
-        $this->app->bind(JwtService::class, JwtService::class);
-        $this->app->bind(Authenticate::class, static function (App $app): Authenticate {
-            $service = $app->make(JwtService::class);
-            $extractor = $app->make(TokenExtractor::class);
-            if (!$service instanceof JwtService || !$extractor instanceof TokenExtractor) {
-                throw new RuntimeException('Unable to resolve JWT middleware dependencies.');
-            }
-
-            return new Authenticate($service, $extractor);
-        });
-        $this->app->bind(ResultRenderer::class, ResultRenderer::class);
+        $app->bind(HeaderInspector::class, HeaderInspector::class);
+        $app->bind(TokenDecoder::class, TokenDecoder::class);
+        $app->bind(TokenManager::class, \Initearth\ThinkJwt\Domain\TokenManager::class);
+        $app->bind(TokenExtractor::class, BearerTokenExtractor::class);
+        $app->bind(JwtService::class, JwtService::class);
+        $app->bind(Authenticate::class, Authenticate::class);
+        $app->bind(ResultRenderer::class, ResultRenderer::class);
     }
 
-    private static function tokenStore(App $app): ThinkCacheTokenStore
+    public function boot(): void
     {
-        $store = $app->make(ThinkCacheTokenStore::class);
-        if (!$store instanceof ThinkCacheTokenStore) {
-            throw new RuntimeException('Unable to resolve JWT token store.');
-        }
-
-        return $store;
+        $this->commands([JwtSecretGenerate::class]);
     }
 
-    private static function jwtConfig(App $app): JwtConfig
+    /**
+     * @template T of object
+     *
+     * @param class-string<T> $abstract
+     *
+     * @return T
+     */
+    private static function resolve(App $app, string $abstract): object
     {
-        $config = $app->make(JwtConfig::class);
-        if (!$config instanceof JwtConfig) {
-            throw new RuntimeException('Unable to resolve JWT configuration.');
+        $service = $app->make($abstract);
+        if (!$service instanceof $abstract) {
+            throw new RuntimeException(sprintf('Unable to resolve %s from the container.', $abstract));
         }
 
-        return $config;
-    }
-
-    private static function clock(App $app): Clock
-    {
-        $clock = $app->make(Clock::class);
-        if (!$clock instanceof Clock) {
-            throw new RuntimeException('Unable to resolve JWT clock.');
-        }
-
-        return $clock;
-    }
-
-    private static function decoder(App $app): TokenDecoder
-    {
-        $decoder = $app->make(TokenDecoder::class);
-        if (!$decoder instanceof TokenDecoder) {
-            throw new RuntimeException('Unable to resolve JWT decoder.');
-        }
-
-        return $decoder;
-    }
-
-    private static function cache(App $app): Cache
-    {
-        $cache = $app->make('cache');
-        if (!$cache instanceof Cache) {
-            throw new RuntimeException('ThinkPHP cache service is unavailable.');
-        }
-
-        return $cache;
-    }
-
-    private static function tokenExtractor(App $app): TokenExtractor
-    {
-        $request = $app->make('request');
-        if (!$request instanceof Request) {
-            throw new RuntimeException('ThinkPHP request service is unavailable.');
-        }
-
-        return new BearerTokenExtractor($request);
+        return $service;
     }
 }

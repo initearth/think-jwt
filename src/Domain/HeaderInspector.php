@@ -8,7 +8,7 @@ use Initearth\ThinkJwt\Enums\Algorithm;
 use Initearth\ThinkJwt\Enums\JwtErrorCode;
 use Initearth\ThinkJwt\Exception\JwtException;
 use Initearth\ThinkJwt\ValueObject\TokenHeader;
-use Throwable;
+use JsonException;
 
 final readonly class HeaderInspector
 {
@@ -19,13 +19,14 @@ final readonly class HeaderInspector
             throw JwtException::of(JwtErrorCode::InvalidToken);
         }
 
+        $raw = base64_decode(strtr($parts[0], '-_', '+/'), true);
+        if ($raw === false) {
+            throw JwtException::of(JwtErrorCode::InvalidToken);
+        }
+
         try {
-            $raw = base64_decode(strtr($parts[0], '-_', '+/'), true);
-            if ($raw === false) {
-                throw JwtException::of(JwtErrorCode::InvalidToken);
-            }
-            $header = json_decode($raw, true);
-        } catch (Throwable $e) {
+            $header = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
+        } catch (JsonException $e) {
             throw JwtException::of(JwtErrorCode::InvalidToken, $e);
         }
 

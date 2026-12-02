@@ -28,9 +28,10 @@ final readonly class PredisAtomicClaimDriver implements AtomicClaimDriver
                 throw new RuntimeException('predis handler does not expose set().');
             }
 
-            return AtomicClaimResult::accepted(
-                $set($driver->getCacheKey($key), self::MARKER, 'NX', 'EX', $ttl),
-            );
+            $result = $set($driver->getCacheKey($key), self::MARKER, 'NX', 'EX', $ttl);
+
+            return (is_bool($result) || is_string($result) || is_object($result))
+                && AtomicClaimResult::accepted($result);
         } catch (JwtException $e) {
             throw $e;
         } catch (Throwable $e) {

@@ -12,6 +12,14 @@ enum Algorithm: string
 
     public function requiresSymmetricSecret(): bool
     {
-        return $this === self::HS256;
+        return match ($this) {
+            self::HS256 => true,
+            self::RS256, self::EdDSA => false,
+        };
+    }
+
+    public function requiresVerificationKey(): bool
+    {
+        return !$this->requiresSymmetricSecret();
     }
 }

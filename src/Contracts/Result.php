@@ -7,21 +7,35 @@ namespace Initearth\ThinkJwt\Contracts;
 use Initearth\ThinkJwt\ValueObject\Claims;
 use Throwable;
 
-final readonly class Result
+final class Result
 {
+    public bool $successful {
+        get => $this->code->isSuccess();
+    }
+
+    public bool $failed {
+        get => !$this->successful;
+    }
+
+    /**
+     * @param array<string, JsonValue>|null $data
+     */
     public function __construct(
-        public ResponseCode $code,
-        public string $message = '',
-        public mixed $data = null,
-        public mixed $error = null,
-        public ?Throwable $context = null,
-        public ?Claims $claims = null,
+        public private(set) ResponseCode $code,
+        public private(set) string $message = '',
+        public private(set) ?array $data = null,
+        public private(set) ?Throwable $error = null,
+        public private(set) ?Throwable $context = null,
+        public private(set) ?Claims $claims = null,
     ) {
     }
 
+    /**
+     * @param array<string, JsonValue>|null $data
+     */
     public static function success(
         ResponseCode $code,
-        mixed $data = null,
+        ?array $data = null,
         string $message = '',
         ?Claims $claims = null,
     ): self {
@@ -31,7 +45,7 @@ final readonly class Result
     public static function failure(
         ResponseCode $code,
         string $message = '',
-        mixed $error = null,
+        ?Throwable $error = null,
         ?Throwable $context = null,
     ): self {
         return new self($code, $message, null, $error, $context);
