@@ -21,8 +21,8 @@
 | PHP | `>=8.4` | |
 | topthink/framework | `^8.1` | |
 | firebase/php-jwt | `^7.2` | |
-| initearth/think-response | `^4.0` | 响应与异常渲染层 |
-| initearth/think-enum | `^3.2` | 枚举与多语言底座 |
+| initearth/think-response | `^5.0` | 响应与异常渲染层 |
+| initearth/think-enum | `^4.0` | 枚举与多语言底座 |
 
 ## 安装
 
@@ -197,7 +197,7 @@ return [
 ## 与 think-response / think-enum 的闭环
 
 - 依赖链：`think-jwt` 同时依赖 `think-response` 与 `think-enum`，`think-response` 也依赖 `think-enum`，三者共享 PHP 8.4 / ThinkPHP 8.1 基线。
-- 错误码：`ResponseCode` 基于 `DescribableEnum` 并约束 `BackedEnum`；`JwtErrorCode` 同时实现 `EnhancedEnum` 与 `DescribedEnum`，`status()` 返回 `ResponseStatus`，避免字符串状态漂移。
+- 错误码：`JwtErrorCode` 实现 `EnhancedEnum`、`DescribableEnum` 与 `DescribedEnum`，描述通过注入的 `EnumDescriptionResolver` 解析；`status()` 返回 `ResponseStatus`，避免字符串状态漂移。
 - 枚举登记：应用需在 `config/response.php` 的 `enum` 中加入 `\Initearth\ThinkJwt\Enums\JwtErrorCode::class`，响应层才会读取 JWT 业务码消息。
 - 响应渲染：`ResultRenderer` 通过 `ArrayFormatter` 输出数组、通过 `Formatter` 输出 `JsonResponse`；固定 schema、`http_status`、`strict_code` 与数据归一化规则均由 `think-response` 控制。
 - 异常渲染：`ResponsiveJwtException` 在未显式传消息时返回 `null`，让 `think-response` 异常处理器按业务码解析消息；`401xxx` / `500xxx` 均通过其码值校验。

@@ -6,6 +6,7 @@ namespace Initearth\ThinkJwt\Enums;
 
 use Initearth\ThinkEnum\Support\Contracts\EnhancedEnum;
 use Initearth\ThinkEnum\Support\Traits\EnumEnhance;
+use Initearth\ThinkEnum\Support\I18n\EnumDescriptionResolver;
 use Initearth\ThinkResponse\Contracts\DescribedEnum;
 use Initearth\ThinkResponse\Enums\ResponseStatus;
 use Initearth\ThinkResponse\Support\ResponseCode as ResponseCodeSupport;
@@ -63,9 +64,11 @@ enum JwtErrorCode: int implements ResponseCode, EnhancedEnum, DescribedEnum
         return $this->status() === ResponseStatus::Success;
     }
 
-    public function responseDescription(string $locale = 'enums'): string
+    public function responseDescription(EnumDescriptionResolver $descriptions, string $locale = 'enums'): ?string
     {
-        return $this->description($locale);
+        $description = $this->describe($descriptions, $locale);
+
+        return $description === EnumDescriptionResolver::fallback($this) ? null : $description;
     }
 
     /**

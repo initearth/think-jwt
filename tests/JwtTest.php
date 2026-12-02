@@ -8,7 +8,8 @@ use Firebase\JWT\JWT;
 use Initearth\ThinkEnum\Support\Contracts\DescribableEnum;
 use Initearth\ThinkEnum\Support\Contracts\EnhancedEnum;
 use Initearth\ThinkEnum\Support\Contracts\TranslationProvider;
-use Initearth\ThinkEnum\Support\I18n\TranslationProviderRegistry;
+use Initearth\ThinkEnum\Support\I18n\DescriptionCache;
+use Initearth\ThinkEnum\Support\I18n\EnumDescriptionResolver;
 use Initearth\ThinkResponse\Contracts\DescribedEnum;
 use Initearth\ThinkResponse\Contracts\Formatter;
 use Initearth\ThinkResponse\Contracts\ResponsiveException;
@@ -120,8 +121,8 @@ final class JwtTest extends TestCase
         self::assertInstanceOf(EnhancedEnum::class, JwtErrorCode::TokenExpired);
         self::assertInstanceOf(DescribedEnum::class, JwtErrorCode::TokenExpired);
         self::assertSame(JwtErrorCode::TokenExpired, JwtErrorCode::fromValue(401006));
-        self::assertSame('令牌已过期', JwtErrorCode::TokenExpired->description());
-        self::assertSame('令牌已过期', JwtErrorCode::TokenExpired->responseDescription());
+        self::assertSame('令牌已过期', JwtErrorCode::TokenExpired->describe($this->descriptions()));
+        self::assertSame('令牌已过期', JwtErrorCode::TokenExpired->responseDescription($this->descriptions()));
     }
 
     public function testReadmeErrorCodeTableMatchesMessages(): void
@@ -167,21 +168,19 @@ final class JwtTest extends TestCase
             }
         };
 
-        $descriptions = TranslationProviderRegistry::withProvider(
-            $provider,
-            static fn (): array => [
-                JwtErrorCode::TokenExpired->description(),
-                JwtErrorCode::TokenExpired->responseDescription(),
-            ],
-        );
+        $descriptions = new EnumDescriptionResolver($provider, new DescriptionCache());
+        $code = JwtErrorCode::TokenExpired;
 
-        self::assertSame(['自定义文案', '自定义文案'], $descriptions);
+        self::assertSame(['自定义文案', '自定义文案'], [
+            $code->describe($descriptions),
+            $code->responseDescription($descriptions),
+        ]);
     }
 
     public function testBuiltinFallbackOnlyMatchesExactEnumKey(): void
     {
-        self::assertSame('令牌已过期', JwtErrorCode::TokenExpired->description());
-        self::assertSame('Tokenexpired', JwtErrorCode::TokenExpired->description('api'));
+        self::assertSame('令牌已过期', JwtErrorCode::TokenExpired->describe($this->descriptions()));
+        self::assertSame('Tokenexpired', JwtErrorCode::TokenExpired->describe($this->descriptions(), 'api'));
     }
 
     public function testConfigIsBuiltFromTypedConfiguration(): void
@@ -721,10 +720,15 @@ final class JwtTest extends TestCase
 
     public function testRendererHonoursThinkResponseMessageConfig(): void
     {
-        $formatter = new ResponseFormatter(ResponseConfig::fromArray([
-            'enum'     => JwtErrorCode::class,
-            'messages' => [401005 => '配置覆盖消息'],
-        ]));
+        $translations = $this->translations();
+        $formatter = new ResponseFormatter(
+            ResponseConfig::fromArray([
+                'enum'     => JwtErrorCode::class,
+                'messages' => [401005 => '配置覆盖消息'],
+            ]),
+            $translations,
+            $this->descriptions($translations),
+        );
 
         $payload = (new ResultRenderer($formatter))->toArray($this->service()->verify(''));
 
@@ -1393,11 +1397,40 @@ final class JwtTest extends TestCase
         return new JwtService($this->manager());
     }
 
+    private function translations(): TranslationProvider
+    {
+        return new class implements TranslationProvider {
+            public function translate(string $key): ?string
+            {
+                return null;
+            }
+
+            public function cacheKey(): string
+            {
+                return 'jwt-test';
+            }
+
+            public function identity(): string
+            {
+                return self::class;
+            }
+        };
+    }
+
+    private function descriptions(?TranslationProvider $provider = null): EnumDescriptionResolver
+    {
+        return new EnumDescriptionResolver($provider ?? $this->translations(), new DescriptionCache());
+    }
+
     private function formatter(): Formatter
     {
-        return new ResponseFormatter(ResponseConfig::fromArray([
-            'enum' => JwtErrorCode::class,
-        ]));
+        $translations = $this->translations();
+
+        return new ResponseFormatter(
+            ResponseConfig::fromArray(['enum' => JwtErrorCode::class]),
+            $translations,
+            $this->descriptions($translations),
+        );
     }
 
     private function cacheWithHandler(object $handler): Cache
