@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace Initearth\ThinkJwt\Infrastructure;
 
+use Initearth\ThinkJwt\Contracts\AccessRevocationStore;
 use Initearth\ThinkJwt\Contracts\Clock;
-use Initearth\ThinkJwt\Contracts\TokenStore;
+use Initearth\ThinkJwt\Contracts\RefreshReplayGuard;
+use Initearth\ThinkJwt\Contracts\SessionRevocationStore;
 
-final class InMemoryTokenStore implements TokenStore
+final class InMemoryTokenStore implements AccessRevocationStore, RefreshReplayGuard, SessionRevocationStore
 {
     /** @var array<string, int> */
     private array $access = [];
@@ -32,7 +34,7 @@ final class InMemoryTokenStore implements TokenStore
         $this->mark($this->access, $jti, $ttl);
     }
 
-    public function tryRevokeRefresh(string $jti, int $ttl): bool
+    public function claimRefresh(string $jti, int $ttl): bool
     {
         if ($ttl <= 0 || $this->isActive($this->refresh, $jti)) {
             return false;

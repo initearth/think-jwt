@@ -13,6 +13,7 @@ use Initearth\ThinkResponse\Contracts\DescribedEnum;
 use Initearth\ThinkResponse\Contracts\Formatter;
 use Initearth\ThinkResponse\Contracts\ResponsiveException;
 use Initearth\ThinkResponse\Enums\ResponseStatus;
+use Initearth\ThinkResponse\Support\EnumRegistry;
 use Initearth\ThinkResponse\Support\Formatter as ResponseFormatter;
 use Initearth\ThinkResponse\Value\ResponseConfig;
 use Initearth\ThinkJwt\Adapter\Think\BearerTokenExtractor;
@@ -22,16 +23,28 @@ use Initearth\ThinkJwt\Adapter\ThinkResponse\ResponsiveJwtException;
 use Initearth\ThinkJwt\Adapter\ThinkResponse\ResultRenderer;
 use Initearth\ThinkJwt\Application\JwtService;
 use Initearth\ThinkJwt\Config\JwtConfig;
+use Initearth\ThinkJwt\Contracts\AccessRevocationStore;
+use Initearth\ThinkJwt\Contracts\AtomicClaimDriver;
 use Initearth\ThinkJwt\Contracts\Clock;
 use Initearth\ThinkJwt\Contracts\IdGenerator;
+use Initearth\ThinkJwt\Contracts\RefreshReplayGuard;
 use Initearth\ThinkJwt\Contracts\Result;
+use Initearth\ThinkJwt\Contracts\SessionRevocationStore;
 use Initearth\ThinkJwt\Contracts\TokenManager as TokenManagerContract;
 use Initearth\ThinkJwt\Domain\HeaderInspector;
+use Initearth\ThinkJwt\Domain\Scheme\AccessOnlyScheme;
+use Initearth\ThinkJwt\Domain\Scheme\AccessRefreshScheme;
+use Initearth\ThinkJwt\Domain\Scheme\TokenScheme;
 use Initearth\ThinkJwt\Domain\TokenDecoder;
 use Initearth\ThinkJwt\Domain\TokenManager;
+use Initearth\ThinkJwt\Enums\AtomicClaimDriverType;
 use Initearth\ThinkJwt\Enums\JwtErrorCode;
 use Initearth\ThinkJwt\Enums\TokenMode;
 use Initearth\ThinkJwt\Exception\JwtException;
+use Initearth\ThinkJwt\Infrastructure\AtomicClaim\AtomicClaimDriverFactory;
+use Initearth\ThinkJwt\Infrastructure\AtomicClaim\MemcachedAtomicClaimDriver;
+use Initearth\ThinkJwt\Infrastructure\AtomicClaim\PhpRedisAtomicClaimDriver;
+use Initearth\ThinkJwt\Infrastructure\AtomicClaim\PredisAtomicClaimDriver;
 use Initearth\ThinkJwt\Infrastructure\InMemoryTokenStore;
 use Initearth\ThinkJwt\Infrastructure\ThinkCacheTokenStore;
 use Initearth\ThinkJwt\ValueObject\Claims;
@@ -58,11 +71,13 @@ final class JwtTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        EnumRegistry::clear();
         $this->containerSnapshot = Container::getInstance();
     }
 
     protected function tearDown(): void
     {
+        EnumRegistry::clear();
         Container::setInstance($this->containerSnapshot);
         parent::tearDown();
     }
@@ -112,6 +127,30 @@ final class JwtTest extends TestCase
         self::assertSame('令牌已过期', JwtErrorCode::TokenExpired->responseDescription());
     }
 
+    public function testReadmeErrorCodeTableMatchesMessages(): void
+    {
+        $readme = file_get_contents(dirname(__DIR__) . '/README.md');
+        self::assertIsString($readme);
+
+        $section = strstr($readme, '主要错误码：');
+        self::assertIsString($section);
+        $table = strstr($section, '消息文案内置于', true);
+        self::assertIsString($table);
+
+        preg_match_all('/^\|\s*`(\d{6})`\s*\|\s*([^|]+?)\s*\|$/mu', $table, $matches, PREG_SET_ORDER);
+
+        $documented = [];
+        foreach ($matches as $match) {
+            $documented[(int) $match[1]] = $match[2];
+        }
+        ksort($documented);
+
+        $expected = JwtErrorCode::messages();
+        ksort($expected);
+
+        self::assertSame($expected, $documented);
+    }
+
     public function testDescriptionUsesRegisteredTranslationProvider(): void
     {
         $provider = new class implements TranslationProvider {
@@ -123,6 +162,11 @@ final class JwtTest extends TestCase
             public function cacheKey(): string
             {
                 return 'jwt-test-provider';
+            }
+
+            public function identity(): string
+            {
+                return self::class;
             }
         };
 
@@ -152,7 +196,7 @@ final class JwtTest extends TestCase
         self::assertSame(604800, $config->refreshTtl);
         self::assertSame(2592000, $config->absoluteSessionTtl);
         self::assertSame(TokenMode::AccessRefresh, $config->mode);
-        self::assertTrue($config->requireAtomicTokenStore);
+        self::assertSame(AtomicClaimDriverType::PhpRedis->value, $config->atomicClaimDriver);
     }
 
     public function testConfigRejectsShortHmacSecret(): void
@@ -188,7 +232,7 @@ final class JwtTest extends TestCase
         $config = JwtConfig::fromArray($raw);
 
         self::assertSame(TokenMode::AccessOnly, $config->mode);
-        self::assertTrue($config->requireAtomicTokenStore);
+        self::assertSame(AtomicClaimDriverType::PhpRedis->value, $config->atomicClaimDriver);
     }
 
     public function testConfigRejectsInvalidTokenMode(): void
@@ -202,10 +246,10 @@ final class JwtTest extends TestCase
         JwtConfig::fromArray($raw);
     }
 
-    public function testConfigRejectsInvalidRequireAtomicTokenStore(): void
+    public function testConfigRejectsInvalidAtomicClaimDriver(): void
     {
         $raw = $this->rawConfig();
-        $raw['require_atomic_token_store'] = 'not-a-bool';
+        $raw['atomic_claim_driver'] = 'file';
 
         $this->expectException(JwtException::class);
         $this->expectExceptionCode(JwtErrorCode::ConfigInvalid->code());
@@ -224,6 +268,26 @@ final class JwtTest extends TestCase
         $normalize = static fn (string $content): string => str_replace(["\r\n", "\r"], "\n", $content);
 
         self::assertSame($normalize($published), $normalize($example));
+    }
+
+    public function testSchemesFollowConfiguredMode(): void
+    {
+        $clock = new MutableClock(1_700_000_000);
+        $ids = new SequentialIdGenerator();
+        $accessOnlyConfig = $this->accessOnlyConfig();
+        $accessRefreshConfig = $this->config();
+        $decoder = new TokenDecoder($accessRefreshConfig, new HeaderInspector(), $clock);
+
+        $accessOnly = new AccessOnlyScheme($accessOnlyConfig, $clock, $ids, $decoder);
+        $accessRefresh = new AccessRefreshScheme($accessRefreshConfig, $clock, $ids, $decoder);
+
+        self::assertSame(TokenMode::AccessOnly, $accessOnly->mode());
+        self::assertFalse($accessOnly->supportsRefresh());
+        self::assertSame(TokenMode::AccessRefresh, $accessRefresh->mode());
+        self::assertTrue($accessRefresh->supportsRefresh());
+
+        self::assertNull($accessOnly->issue('user-1', [])->refreshToken);
+        self::assertNotNull($accessRefresh->issue('user-1', [])->refreshToken);
     }
 
     public function testIssueAndVerifyRoundTrip(): void
@@ -767,18 +831,18 @@ final class JwtTest extends TestCase
         self::assertFalse($store->isAccessRevoked('jti-1'));
     }
 
-    public function testInMemoryStoreTryRevokeRefreshIsAtomic(): void
+    public function testInMemoryStoreClaimRefreshIsAtomic(): void
     {
         $clock = new MutableClock(1_700_000_000);
         $store = new InMemoryTokenStore($clock);
 
-        self::assertTrue($store->tryRevokeRefresh('jti-1', 10));
-        self::assertFalse($store->tryRevokeRefresh('jti-1', 10));
+        self::assertTrue($store->claimRefresh('jti-1', 10));
+        self::assertFalse($store->claimRefresh('jti-1', 10));
 
         $clock->time += 11;
 
-        self::assertTrue($store->tryRevokeRefresh('jti-1', 10));
-        self::assertFalse($store->tryRevokeRefresh('jti-1', 0));
+        self::assertTrue($store->claimRefresh('jti-1', 10));
+        self::assertFalse($store->claimRefresh('jti-1', 0));
     }
 
     public function testThinkCacheStoreClaimsRefreshWithPrefixedKey(): void
@@ -800,181 +864,153 @@ final class JwtTest extends TestCase
             }
         };
 
-        $driver = $this->createMock(Driver::class);
-        $driver->method('getCacheKey')->willReturnCallback(
-            static fn (string $key): string => 'app:' . $key,
-        );
-        $driver->method('handler')->willReturn($handler);
+        $cache = $this->cacheWithHandler($handler);
 
-        $cache = $this->createMock(Cache::class);
-        $cache->method('store')->willReturn($driver);
+        $store = new ThinkCacheTokenStore($cache, new PhpRedisAtomicClaimDriver($cache));
 
-        $this->withThinkCache($cache, static function () use ($handler): void {
-            $store = new ThinkCacheTokenStore();
+        self::assertTrue($store->claimRefresh('jti-2', 12));
+        self::assertCount(1, $handler->calls);
+        self::assertSame('app:jwt:refresh:jti-2', $handler->calls[0]['key']);
+        self::assertSame(['NX', 'EX' => 12], $handler->calls[0]['options']);
 
-            self::assertTrue($store->tryRevokeRefresh('jti-2', 12));
-            self::assertCount(1, $handler->calls);
-            self::assertSame('app:jwt:refresh:jti-2', $handler->calls[0]['key']);
-            self::assertSame(['NX', 'EX' => 12], $handler->calls[0]['options']);
-
-            $handler->acquired = false;
-            self::assertFalse($store->tryRevokeRefresh('jti-2', 12));
-        });
+        $handler->acquired = false;
+        self::assertFalse($store->claimRefresh('jti-2', 12));
     }
 
-    public function testThinkCacheStoreUsesAtomicAddWhenAvailable(): void
+    public function testPredisClaimDriverUsesPositionalSetArguments(): void
     {
-        $handler = new class {
-            public string $key = '';
-            public int $ttl = 0;
-
-            public function add(string $key, mixed $value, int $ttl): bool
+        $status = new class {
+            public function __toString(): string
             {
-                $this->key = $key;
-                $this->ttl = $ttl;
+                return 'OK';
+            }
+        };
+        $handler = new class($status) {
+            /** @var list<mixed> */
+            public array $arguments = [];
+
+            public bool $accepted = true;
+
+            public function __construct(private object $status)
+            {
+            }
+
+            public function set(string $key, mixed $value, mixed ...$arguments): ?object
+            {
+                $this->arguments = array_values($arguments);
+
+                return $this->accepted ? $this->status : null;
+            }
+        };
+
+        $cache = $this->cacheWithHandler($handler);
+        $driver = new PredisAtomicClaimDriver($cache);
+
+        self::assertTrue($driver->claim('jwt:refresh:jti-predis', 12));
+        self::assertSame(['NX', 'EX', 12], $handler->arguments);
+
+        $handler->accepted = false;
+        self::assertFalse($driver->claim('jwt:refresh:jti-predis', 12));
+    }
+
+    public function testMemcachedClaimDriverConvertsLongTtl(): void
+    {
+        $clock = new MutableClock(1_700_000_000);
+        $handler = new class {
+            /** @var list<array{key:string, expiration:int}> */
+            public array $calls = [];
+
+            public function add(string $key, mixed $value, int $expiration): bool
+            {
+                $this->calls[] = ['key' => $key, 'expiration' => $expiration];
 
                 return true;
             }
         };
 
-        $driver = $this->createMock(Driver::class);
-        $driver->method('getCacheKey')->willReturnCallback(
-            static fn (string $key): string => 'app:' . $key,
-        );
-        $driver->method('handler')->willReturn($handler);
+        $cache = $this->cacheWithHandler($handler);
+        $driver = new MemcachedAtomicClaimDriver($cache, $clock);
 
-        $cache = $this->createMock(Cache::class);
-        $cache->method('store')->willReturn($driver);
+        self::assertTrue($driver->claim('jwt:refresh:jti-long', 2_592_001));
+        self::assertSame('app:jwt:refresh:jti-long', $handler->calls[0]['key']);
+        self::assertSame(1_702_592_001, $handler->calls[0]['expiration']);
 
-        $this->withThinkCache($cache, static function () use ($handler): void {
-            $store = new ThinkCacheTokenStore();
-
-            self::assertTrue($store->tryRevokeRefresh('jti-3', 7));
-            self::assertSame('app:jwt:refresh:jti-3', $handler->key);
-            self::assertSame(7, $handler->ttl);
-        });
+        self::assertTrue($driver->claim('jwt:refresh:jti-short', 11));
+        self::assertSame(11, $handler->calls[1]['expiration']);
     }
 
-    public function testThinkCacheStorePassesTtlAsExpiryForMemcacheAdd(): void
+    public function testAtomicClaimDriverFactoryCreatesSupportedDrivers(): void
     {
-        $handler = new class {
-            public string $key = '';
-            public int $flags = -1;
-            public int $ttl = 0;
-
-            public function add(string $key, mixed $value, int $flags, int $ttl): bool
-            {
-                $this->key = $key;
-                $this->flags = $flags;
-                $this->ttl = $ttl;
-
-                return true;
-            }
-        };
-
-        $driver = $this->createMock(Driver::class);
-        $driver->method('getCacheKey')->willReturnCallback(
-            static fn (string $key): string => 'app:' . $key,
-        );
-        $driver->method('handler')->willReturn($handler);
-
         $cache = $this->createMock(Cache::class);
-        $cache->method('store')->willReturn($driver);
+        $clock = new MutableClock(1_700_000_000);
+        $factory = new AtomicClaimDriverFactory();
 
-        $this->withThinkCache($cache, static function () use ($handler): void {
-            $store = new ThinkCacheTokenStore();
-
-            self::assertTrue($store->tryRevokeRefresh('jti-6', 11));
-            self::assertSame('app:jwt:refresh:jti-6', $handler->key);
-            self::assertSame(0, $handler->flags);
-            self::assertSame(11, $handler->ttl);
-        });
+        self::assertInstanceOf(
+            PhpRedisAtomicClaimDriver::class,
+            $factory->create(AtomicClaimDriverType::PhpRedis->value, $cache, $clock),
+        );
+        self::assertInstanceOf(
+            PredisAtomicClaimDriver::class,
+            $factory->create(AtomicClaimDriverType::Predis->value, $cache, $clock),
+        );
+        self::assertInstanceOf(
+            MemcachedAtomicClaimDriver::class,
+            $factory->create(AtomicClaimDriverType::Memcached->value, $cache, $clock),
+        );
+        self::assertInstanceOf(
+            PredisAtomicClaimDriver::class,
+            $factory->create(' PREDIS ', $cache, $clock),
+        );
     }
 
-    public function testThinkCacheStoreRemovesClaimWhenExpireFails(): void
+    public function testAtomicClaimDriverFactoryRejectsUnsupportedDriver(): void
     {
-        $handler = new class {
-            public string $deleted = '';
+        $this->expectException(JwtException::class);
+        $this->expectExceptionCode(JwtErrorCode::CacheError->code());
 
-            public function setnx(string $key, mixed $value): bool
-            {
-                return true;
-            }
-
-            public function expire(string $key, int $ttl): bool
-            {
-                return false;
-            }
-
-            public function del(string $key): bool
-            {
-                $this->deleted = $key;
-
-                return true;
-            }
-        };
-
-        $driver = $this->createMock(Driver::class);
-        $driver->method('getCacheKey')->willReturnCallback(
-            static fn (string $key): string => 'app:' . $key,
-        );
-        $driver->method('handler')->willReturn($handler);
-
-        $cache = $this->createMock(Cache::class);
-        $cache->method('store')->willReturn($driver);
-
-        $this->withThinkCache($cache, static function () use ($handler): void {
-            $store = new ThinkCacheTokenStore();
-
-            try {
-                $store->tryRevokeRefresh('jti-7', 13);
-                self::fail('expire 失败时必须抛 CacheError');
-            } catch (JwtException $e) {
-                self::assertSame(JwtErrorCode::CacheError, $e->errorCode);
-            }
-
-            self::assertSame('app:jwt:refresh:jti-7', $handler->deleted);
-        });
+        (new AtomicClaimDriverFactory())->create('file', $this->createMock(Cache::class));
     }
 
-    public function testThinkCacheStoreFallsBackToLogicalCacheKey(): void
+    public function testThinkCacheStoreSkipsClaimWithoutTtl(): void
     {
-        /** @var array<string, bool> $values */
-        $values = [];
-        /** @var list<string> $seen */
-        $seen = [];
+        $driver = $this->createMock(AtomicClaimDriver::class);
+        $driver->expects(self::never())->method('claim');
 
-        $driver = $this->createMock(Driver::class);
-        $driver->method('getCacheKey')->willReturnCallback(
-            static fn (string $key): string => 'app:' . $key,
-        );
-        $driver->method('handler')->willReturn(new \stdClass());
+        $store = new ThinkCacheTokenStore($this->createMock(Cache::class), $driver);
 
-        $cache = $this->createMock(Cache::class);
-        $cache->method('store')->willReturn($driver);
-        $cache->method('has')->willReturnCallback(
-            static function (string $key) use (&$values, &$seen): bool {
-                $seen[] = $key;
+        self::assertFalse($store->claimRefresh('jti-0', 0));
+    }
 
-                return array_key_exists($key, $values);
-            },
-        );
-        $cache->method('set')->willReturnCallback(
-            static function (string $key, mixed $value, mixed $ttl) use (&$values, &$seen): bool {
-                $seen[] = $key;
-                $values[$key] = true;
+    public function testThinkCacheStoreWrapsClaimDriverFailure(): void
+    {
+        $driver = $this->createMock(AtomicClaimDriver::class);
+        $driver->method('claim')->willThrowException(new \RuntimeException('claim unavailable'));
 
-                return true;
-            },
-        );
+        $store = new ThinkCacheTokenStore($this->createMock(Cache::class), $driver);
 
-        $this->withThinkCache($cache, static function () use (&$seen): void {
-            $store = new ThinkCacheTokenStore();
+        try {
+            $store->claimRefresh('jti-9', 9);
+            self::fail('驱动异常必须转换为 CacheError');
+        } catch (JwtException $e) {
+            self::assertSame(JwtErrorCode::CacheError, $e->errorCode);
+            self::assertInstanceOf(\RuntimeException::class, $e->getPrevious());
+        }
+    }
 
-            self::assertTrue($store->tryRevokeRefresh('jti-4', 9));
-            self::assertFalse($store->tryRevokeRefresh('jti-4', 9));
-            self::assertContains('jwt:refresh:jti-4', $seen);
-        });
+    public function testThinkCacheStoreDoesNotDoubleWrapCacheError(): void
+    {
+        $driver = $this->createMock(AtomicClaimDriver::class);
+        $driver->method('claim')->willThrowException(JwtException::of(JwtErrorCode::CacheError));
+
+        $store = new ThinkCacheTokenStore($this->createMock(Cache::class), $driver);
+
+        try {
+            $store->claimRefresh('jti-9', 9);
+            self::fail('CacheError 不应被重复包装');
+        } catch (JwtException $e) {
+            self::assertSame(JwtErrorCode::CacheError, $e->errorCode);
+            self::assertNull($e->getPrevious());
+        }
     }
 
     public function testThinkCacheStoreReportsWriteFailureOnRevoke(): void
@@ -982,171 +1018,38 @@ final class JwtTest extends TestCase
         $cache = $this->createMock(Cache::class);
         $cache->method('set')->willReturn(false);
 
-        $this->withThinkCache($cache, function (): void {
-            $store = new ThinkCacheTokenStore();
+        $store = new ThinkCacheTokenStore($cache, $this->createMock(AtomicClaimDriver::class));
 
-            $this->expectException(JwtException::class);
-            $this->expectExceptionCode(JwtErrorCode::CacheError->code());
+        $this->expectException(JwtException::class);
+        $this->expectExceptionCode(JwtErrorCode::CacheError->code());
 
-            $store->revokeAccess('jti-5', 10);
-        });
+        $store->revokeAccess('jti-5', 10);
     }
 
-    public function testThinkCacheStoreCanRejectNonAtomicFallback(): void
+    public function testThinkCacheStoreReadsAccessMarkerThroughInjectedCache(): void
     {
-        $driver = $this->createMock(Driver::class);
-        $driver->method('getCacheKey')->willReturnCallback(
-            static fn (string $key): string => 'app:' . $key,
-        );
-        $driver->method('handler')->willReturn(new \stdClass());
-
         $cache = $this->createMock(Cache::class);
-        $cache->method('store')->willReturn($driver);
+        $cache->expects(self::once())
+            ->method('get')
+            ->with('jwt:access:jti-10')
+            ->willReturn(true);
 
-        $this->withThinkCache($cache, static function (): void {
-            $store = new ThinkCacheTokenStore(true);
+        $store = new ThinkCacheTokenStore($cache, $this->createMock(AtomicClaimDriver::class));
 
-            try {
-                $store->tryRevokeRefresh('jti-8', 9);
-                self::fail('严格模式下非原子缓存必须拒绝刷新');
-            } catch (JwtException $e) {
-                self::assertSame(JwtErrorCode::CacheError, $e->errorCode);
-            }
-        });
+        self::assertTrue($store->isAccessRevoked('jti-10'));
     }
 
-    public function testThinkCacheStoreUsesPredisSetArguments(): void
+    public function testThinkCacheStoreConvertsReadFailureToCacheError(): void
     {
-        $handler = new class {
-            /** @var list<mixed> */
-            public array $arguments = [];
-
-            /**
-             * @param array<int|string, mixed> $arguments
-             */
-            public function createCommand(string $name, array $arguments = []): mixed
-            {
-                return null;
-            }
-
-            public function set(string $key, mixed $value, mixed ...$arguments): bool
-            {
-                $this->arguments = array_values($arguments);
-
-                return true;
-            }
-        };
-
-        $driver = $this->createMock(Driver::class);
-        $driver->method('getCacheKey')->willReturnCallback(
-            static fn (string $key): string => 'app:' . $key,
-        );
-        $driver->method('handler')->willReturn($handler);
-
         $cache = $this->createMock(Cache::class);
-        $cache->method('store')->willReturn($driver);
+        $cache->method('get')->willThrowException(new \RuntimeException('cache down'));
 
-        $this->withThinkCache($cache, static function () use ($handler): void {
-            $store = new ThinkCacheTokenStore();
+        $store = new ThinkCacheTokenStore($cache, $this->createMock(AtomicClaimDriver::class));
 
-            self::assertTrue($store->tryRevokeRefresh('jti-predis', 12));
-            self::assertSame(['NX', 'EX', 12], $handler->arguments);
-        });
-    }
+        $this->expectException(JwtException::class);
+        $this->expectExceptionCode(JwtErrorCode::CacheError->code());
 
-    public function testThinkCacheStoreConvertsMemcacheTtlBeyondLimit(): void
-    {
-        $handler = new class {
-            public int $ttl = 0;
-
-            public function add(string $key, mixed $value, int $flags, int $ttl): bool
-            {
-                $this->ttl = $ttl;
-
-                return true;
-            }
-        };
-
-        $driver = $this->createMock(Driver::class);
-        $driver->method('getCacheKey')->willReturnCallback(
-            static fn (string $key): string => 'app:' . $key,
-        );
-        $driver->method('handler')->willReturn($handler);
-
-        $cache = $this->createMock(Cache::class);
-        $cache->method('store')->willReturn($driver);
-
-        $this->withThinkCache($cache, static function () use ($handler): void {
-            $store = new ThinkCacheTokenStore();
-            $before = time();
-
-            self::assertTrue($store->tryRevokeRefresh('jti-long', 2_592_001));
-            self::assertGreaterThanOrEqual($before + 2_592_001, $handler->ttl);
-            self::assertLessThanOrEqual(time() + 2_592_001, $handler->ttl);
-        });
-    }
-
-    public function testThinkCacheStoreReportsCleanupFailureAfterExpireFailure(): void
-    {
-        $handler = new class {
-            public function setnx(string $key, mixed $value): bool
-            {
-                return true;
-            }
-
-            public function expire(string $key, int $ttl): bool
-            {
-                return false;
-            }
-
-            public function del(string $key): bool
-            {
-                return false;
-            }
-        };
-
-        $driver = $this->createMock(Driver::class);
-        $driver->method('getCacheKey')->willReturnCallback(
-            static fn (string $key): string => 'app:' . $key,
-        );
-        $driver->method('handler')->willReturn($handler);
-
-        $cache = $this->createMock(Cache::class);
-        $cache->method('store')->willReturn($driver);
-
-        $this->withThinkCache($cache, static function (): void {
-            $store = new ThinkCacheTokenStore();
-
-            try {
-                $store->tryRevokeRefresh('jti-cleanup', 9);
-                self::fail('清理失败时必须抛 CacheError');
-            } catch (JwtException $e) {
-                self::assertSame(JwtErrorCode::CacheError, $e->errorCode);
-                self::assertInstanceOf(\RuntimeException::class, $e->getPrevious());
-            }
-        });
-    }
-
-    public function testThinkCacheStoreDoesNotDoubleWrapCacheError(): void
-    {
-        $app = new App();
-        $app->instance('cache', new \stdClass());
-        $previous = Container::getInstance();
-        Container::setInstance($app);
-
-        try {
-            $store = new ThinkCacheTokenStore();
-
-            try {
-                $store->tryRevokeRefresh('jti-9', 9);
-                self::fail('缓存服务类型错误时必须抛 CacheError');
-            } catch (JwtException $e) {
-                self::assertSame(JwtErrorCode::CacheError, $e->errorCode);
-                self::assertNull($e->getPrevious());
-            }
-        } finally {
-            Container::setInstance($previous);
-        }
+        $store->isSessionRevoked('session-1');
     }
 
     public function testServiceVerifyExposesClaims(): void
@@ -1189,7 +1092,7 @@ final class JwtTest extends TestCase
         $actual->verify($pair->accessToken);
     }
 
-    public function testThinkServiceRegistersMiddlewareDependenciesAndResponseEnum(): void
+    public function testThinkServiceRegistersEnumWithoutHijackingResponseConfig(): void
     {
         $app = new App();
         $config = new Config();
@@ -1202,17 +1105,33 @@ final class JwtTest extends TestCase
 
         $service = new ThinkJwtService($app);
         $service->register();
-        $service->boot();
 
         $responseConfig = $config->get('response', []);
         self::assertIsArray($responseConfig);
-        $enums = $responseConfig['enum'] ?? null;
-        self::assertIsArray($enums);
-        self::assertContains(JwtErrorCode::class, $enums);
-        self::assertContains('ExistingEnum', $enums);
+        self::assertSame(['ExistingEnum'], $responseConfig['enum'] ?? null);
+        self::assertContains(JwtErrorCode::class, EnumRegistry::enums());
 
         self::assertInstanceOf(JwtConfig::class, $app->make(JwtConfig::class));
         self::assertInstanceOf(Authenticate::class, $app->make(Authenticate::class));
+    }
+
+    public function testThinkServiceBindsSplitStoreContractsAndScheme(): void
+    {
+        $app = new App();
+        $config = new Config();
+        $config->set(['jwt' => $this->rawConfig(), 'response' => []]);
+        $app->instance('config', $config);
+        $app->instance('request', new Request());
+        $app->instance('cache', $this->createMock(Cache::class));
+
+        (new ThinkJwtService($app))->register();
+
+        $access = $app->make(AccessRevocationStore::class);
+        self::assertInstanceOf(ThinkCacheTokenStore::class, $access);
+        self::assertSame($access, $app->make(RefreshReplayGuard::class));
+        self::assertSame($access, $app->make(SessionRevocationStore::class));
+        self::assertInstanceOf(PhpRedisAtomicClaimDriver::class, $app->make(AtomicClaimDriver::class));
+        self::assertInstanceOf(AccessRefreshScheme::class, $app->make(TokenScheme::class));
     }
 
     public function testThinkServiceDefersJwtConfigValidationUntilResolution(): void
@@ -1225,7 +1144,6 @@ final class JwtTest extends TestCase
 
         $service = new ThinkJwtService($app);
         $service->register();
-        $service->boot();
 
         self::assertTrue($app->bound(JwtConfig::class));
 
@@ -1414,10 +1332,7 @@ final class JwtTest extends TestCase
         ?Clock $clock = null,
         ?InMemoryTokenStore $store = null,
     ): TokenManager {
-        $raw = $this->rawConfig();
-        $raw['token_mode'] = TokenMode::AccessOnly->value;
-
-        return $this->managerForConfig(JwtConfig::fromArray($raw), $clock, $store);
+        return $this->managerForConfig($this->accessOnlyConfig(), $clock, $store);
     }
 
     private function refreshTokenOf(TokenPair $pair): string
@@ -1490,21 +1405,18 @@ final class JwtTest extends TestCase
         ]));
     }
 
-    /**
-     * @param callable(): void $assertions
-     */
-    private function withThinkCache(Cache $cache, callable $assertions): void
+    private function cacheWithHandler(object $handler): Cache
     {
-        $app = new App();
-        $app->instance('cache', $cache);
-        $previous = Container::getInstance();
-        Container::setInstance($app);
+        $driver = $this->createMock(Driver::class);
+        $driver->method('getCacheKey')->willReturnCallback(
+            static fn (string $key): string => 'app:' . $key,
+        );
+        $driver->method('handler')->willReturn($handler);
 
-        try {
-            $assertions();
-        } finally {
-            Container::setInstance($previous);
-        }
+        $cache = $this->createMock(Cache::class);
+        $cache->method('store')->willReturn($driver);
+
+        return $cache;
     }
 
     private function manager(
@@ -1527,6 +1439,18 @@ final class JwtTest extends TestCase
         return $this->managerForConfig(JwtConfig::fromArray($raw), $clock, $store, $ids);
     }
 
+    private function scheme(
+        JwtConfig $config,
+        Clock $clock,
+        IdGenerator $ids,
+        TokenDecoder $decoder,
+    ): TokenScheme {
+        return match ($config->mode) {
+            TokenMode::AccessOnly    => new AccessOnlyScheme($config, $clock, $ids, $decoder),
+            TokenMode::AccessRefresh => new AccessRefreshScheme($config, $clock, $ids, $decoder),
+        };
+    }
+
     private function managerForConfig(
         JwtConfig $config,
         ?Clock $clock = null,
@@ -1535,19 +1459,31 @@ final class JwtTest extends TestCase
     ): TokenManager {
         $clock ??= new MutableClock(1_700_000_000);
         $store ??= new InMemoryTokenStore($clock);
+        $ids ??= new SequentialIdGenerator();
+        $decoder = new TokenDecoder($config, new HeaderInspector(), $clock);
 
         return new TokenManager(
             $config,
             $clock,
-            $ids ?? new SequentialIdGenerator(),
+            $this->scheme($config, $clock, $ids, $decoder),
             $store,
-            new TokenDecoder($config, new HeaderInspector(), $clock),
+            $store,
+            $store,
+            $decoder,
         );
     }
 
     private function config(): JwtConfig
     {
         return JwtConfig::fromArray($this->rawConfig());
+    }
+
+    private function accessOnlyConfig(): JwtConfig
+    {
+        $raw = $this->rawConfig();
+        $raw['token_mode'] = TokenMode::AccessOnly->value;
+
+        return JwtConfig::fromArray($raw);
     }
 
     /**
@@ -1568,6 +1504,7 @@ final class JwtTest extends TestCase
             'refresh_ttl'          => 604800,
             'absolute_session_ttl' => 2592000,
             'leeway'               => 0,
+            'atomic_claim_driver'  => AtomicClaimDriverType::PhpRedis->value,
             'issuer'               => 'think-jwt',
             'audience'             => 'think-jwt-client',
         ];

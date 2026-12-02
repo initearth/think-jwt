@@ -5,9 +5,6 @@ declare(strict_types=1);
 namespace Initearth\ThinkJwt\Enums;
 
 use Initearth\ThinkEnum\Support\Contracts\EnhancedEnum;
-use Initearth\ThinkEnum\Support\Contracts\TranslationProvider;
-use Initearth\ThinkEnum\Support\I18n\TranslationProviderRegistry;
-use Initearth\ThinkEnum\Support\Key\EnumTranslationKey;
 use Initearth\ThinkEnum\Support\Traits\EnumEnhance;
 use Initearth\ThinkResponse\Contracts\DescribedEnum;
 use Initearth\ThinkResponse\Enums\ResponseStatus;
@@ -71,49 +68,12 @@ enum JwtErrorCode: int implements ResponseCode, EnhancedEnum, DescribedEnum
         return $this->description($locale);
     }
 
-    protected function translationProvider(): TranslationProvider
+    /**
+     * @return array<int|string, string>
+     */
+    protected static function defaultMessages(string $localizationGroup): array
     {
-        $delegate = TranslationProviderRegistry::get();
-
-        return new class($delegate) implements TranslationProvider {
-            public function __construct(private readonly TranslationProvider $delegate)
-            {
-            }
-
-            public function translate(string $key): ?string
-            {
-                $translated = $this->delegate->translate($key);
-                if ($translated !== null) {
-                    return $translated;
-                }
-
-                $needle = '.' . JwtErrorCode::class . '.';
-                $position = strpos($key, $needle);
-                if ($position === false) {
-                    return null;
-                }
-
-                $group = substr($key, 0, $position);
-                if ($group !== JwtErrorCode::DEFAULT_LOCALIZATION_GROUP) {
-                    return null;
-                }
-
-                foreach (JwtErrorCode::cases() as $case) {
-                    if (EnumTranslationKey::forCase($case, $group) !== $key) {
-                        continue;
-                    }
-
-                    return JwtErrorCode::messages()[$case->value] ?? null;
-                }
-
-                return null;
-            }
-
-            public function cacheKey(): string
-            {
-                return 'jwt-builtin|' . $this->delegate->cacheKey();
-            }
-        };
+        return $localizationGroup === self::DEFAULT_LOCALIZATION_GROUP ? self::messages() : [];
     }
 
     /**

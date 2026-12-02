@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Initearth\ThinkJwt\Config;
 
 use Initearth\ThinkJwt\Enums\Algorithm;
+use Initearth\ThinkJwt\Enums\AtomicClaimDriverType;
 use Initearth\ThinkJwt\Enums\JwtErrorCode;
 use Initearth\ThinkJwt\Enums\TokenMode;
 use Initearth\ThinkJwt\Exception\JwtException;
@@ -22,7 +23,7 @@ final readonly class JwtConfig
         public string $issuer,
         public string $audience,
         public TokenMode $mode,
-        public bool $requireAtomicTokenStore,
+        public string $atomicClaimDriver,
     ) {
         if ($accessTtl <= 0 || $refreshTtl <= 0 || $absoluteSessionTtl <= 0 || $leeway < 0) {
             throw JwtException::of(JwtErrorCode::ConfigInvalid);
@@ -55,7 +56,10 @@ final readonly class JwtConfig
             if ($mode === null) {
                 throw JwtException::of(JwtErrorCode::ConfigInvalid);
             }
-            $requireAtomicTokenStore = self::boolValue($config['require_atomic_token_store'] ?? true);
+            $atomicClaimDriver = strtolower(trim(self::stringValue($config['atomic_claim_driver'] ?? '')));
+            if (AtomicClaimDriverType::tryFrom($atomicClaimDriver) === null) {
+                throw JwtException::of(JwtErrorCode::ConfigInvalid);
+            }
 
             $keys = [];
             foreach ($rawKeys as $id => $rawKey) {
@@ -87,7 +91,7 @@ final readonly class JwtConfig
                 self::stringValue($config['issuer'] ?? ''),
                 self::stringValue($config['audience'] ?? ''),
                 $mode,
-                $requireAtomicTokenStore,
+                $atomicClaimDriver,
             );
         } catch (JwtException $e) {
             throw $e;
@@ -154,16 +158,6 @@ final readonly class JwtConfig
         $decoded = base64_decode(strtr($encoded, '-_', '+/'), true);
 
         return $decoded === false ? '' : $decoded;
-    }
-
-    private static function boolValue(mixed $value): bool
-    {
-        $parsed = filter_var($value, FILTER_VALIDATE_BOOL, FILTER_NULL_ON_FAILURE);
-        if ($parsed === null) {
-            throw JwtException::of(JwtErrorCode::ConfigInvalid);
-        }
-
-        return $parsed;
     }
 
     private static function stringValue(mixed $value): string

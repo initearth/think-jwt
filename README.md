@@ -12,6 +12,7 @@
 - 不做历史兼容：旧版本 token 一律无效，升级后客户端必须重新登录。
 - 密钥环支持多密钥与平滑轮换，显式校验 `alg` / `kid`，不依赖异常消息文本。
 - Claims 使用 `typ / mode / jti / sid / sub / iat / nbf / exp / abs / iss / aud / data` 声明。
+- 签发流程由 `TokenScheme` 策略决定；刷新重放标记由显式选择的 `AtomicClaimDriver` 原子写入。
 
 ## 环境要求
 
@@ -65,8 +66,8 @@ return [
     'absolute_session_ttl' => 30 * 24 * 60 * 60,
     'leeway'               => 30,
 
-    // 仅 access_refresh 模式生效；非原子缓存驱动上的刷新会直接失败。
-    'require_atomic_token_store' => env('JWT_REQUIRE_ATOMIC_TOKEN_STORE', '1'),
+    // 刷新令牌重放标记的原子驱动：phpredis / predis / memcached。
+    'atomic_claim_driver' => env('JWT_ATOMIC_CLAIM_DRIVER', 'phpredis'),
 
     'issuer'   => env('JWT_ISSUER', 'think-jwt'),
     'audience' => env('JWT_AUDIENCE', 'think-jwt-client'),
@@ -82,7 +83,7 @@ return [
 - RS256 的 `secret` 必须是至少 2048 位的 PEM 私钥，`public_key` 必须是对应 PEM 公钥
 - EdDSA 需要 `ext-sodium`，`secret` 为 64 字节私钥，`public_key` 为 32 字节公钥（均使用 base64url 字符串）
 - `active_key_id` 必须存在于 `keys`
-- 生产环境建议使用 Redis/Memcached 等支持原子占位的缓存驱动；`access_refresh` 模式下不支持原子占位的驱动会直接失败
+- `atomic_claim_driver` 必须为 `phpredis` / `predis` / `memcached` 之一，并与 ThinkPHP 缓存后端匹配；不支持的驱动直接抛 `500104 CacheError`，不会降级
 - `access_only` 的 logout 通过 `jti` denylist 实现；如需无状态模式，请在应用侧不要调用 `revoke()`
 
 ## 使用
@@ -156,7 +157,9 @@ return [
 
 | code | 说明 |
 | --- | --- |
-| `200000` / `200102` / `200103` | 签发成功 / 刷新成功 / 注销成功 |
+| `200000` | 操作成功 |
+| `200102` | 刷新令牌成功 |
+| `200103` | 注销令牌成功 |
 | `401001` | 令牌格式异常 |
 | `401002` | 签名无效 |
 | `401003` | 令牌尚未生效 |
@@ -170,7 +173,8 @@ return [
 | `401011` | 令牌类型不匹配 |
 | `401012` | 会话已失效 |
 | `401013` | 刷新令牌已被使用 |
-| `401014` / `401015` | issuer / audience 不匹配 |
+| `401014` | 令牌签发者不被接受 |
+| `401015` | 令牌受众不被接受 |
 | `401016` | 当前令牌模式不支持刷新 |
 | `401017` | 令牌模式不匹配 |
 | `500100` | 令牌签发失败 |
@@ -202,11 +206,11 @@ return [
 ## 架构
 
 ```text
-src/Contracts        Clock、IdGenerator、Result、ResponseCode、TokenManager、TokenStore
+src/Contracts        Clock、IdGenerator、Result、ResponseCode、TokenManager、AccessRevocationStore、RefreshReplayGuard、SessionRevocationStore、AtomicClaimDriver
 src/Config           JwtConfig、KeyRing、SigningKey（只读配置对象）
-src/Enums            Algorithm、TokenMode、TokenType、JwtErrorCode
-src/Domain           HeaderInspector、TokenDecoder、TokenManager（纯认证逻辑）
-src/Infrastructure   SystemClock、RandomIdGenerator、InMemoryTokenStore、ThinkCacheTokenStore
+src/Enums            Algorithm、TokenMode、TokenType、JwtErrorCode、AtomicClaimDriverType
+src/Domain           HeaderInspector、TokenDecoder、TokenManager、Scheme/TokenScheme 与两种策略（纯认证逻辑）
+src/Infrastructure   SystemClock、RandomIdGenerator、InMemoryTokenStore、ThinkCacheTokenStore、AtomicClaim/*
 src/Application      JwtService（异常 → Result）
 src/Adapter/Think    Service、Facade、BearerTokenExtractor、Authenticate 中间件
 src/Adapter/ThinkResponse  ResultRenderer、ResponsiveJwtException
@@ -219,7 +223,7 @@ composer test
 composer analyse
 ```
 
-测试场景清单：配置校验、TokenMode 隔离、签发/验签、密钥轮换、类型隔离、刷新轮换与重放检测、注销、篡改签名、`alg`/`kid` 攻击、过期、issuer/audience、缓存 TTL、Result 渲染与状态映射、Bearer 提取、中间件、翻译 provider、配置示例一致性。并发刷新检测通过缓存 handler 替身验证不同原子路径；真实驱动的并发行为取决于所选缓存后端。
+测试场景清单：配置校验、TokenMode 隔离、Scheme 策略、签发/验签、密钥轮换、类型隔离、刷新轮换与重放检测、注销、篡改签名、`alg`/`kid` 攻击、过期、issuer/audience、缓存 TTL、Result 渲染与状态映射、Bearer 提取、中间件、翻译 provider、配置示例一致性、README 错误码表一致性。并发刷新检测通过显式 AtomicClaimDriver 替身验证；真实驱动的并发行为取决于所选缓存后端。
 
 CI 会在安装 `openssl`/`sodium` 后以 `--fail-on-skipped` 运行测试，避免关键算法分支被静默跳过。
 

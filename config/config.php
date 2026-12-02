@@ -29,8 +29,8 @@ return [
     // 允许的时间偏移（秒），用于抵消服务器时钟误差。
     'leeway' => 30,
 
-    // 设为 true 时，access_refresh 模式下非原子缓存驱动上的刷新会失败而不是降级为不安全模式。
-    'require_atomic_token_store' => env('JWT_REQUIRE_ATOMIC_TOKEN_STORE', '1'),
+    // 刷新令牌重放标记的原子驱动，必须为 phpredis / predis / memcached 之一。
+    'atomic_claim_driver' => env('JWT_ATOMIC_CLAIM_DRIVER', 'phpredis'),
 
     'issuer'   => env('JWT_ISSUER', 'think-jwt'),
     'audience' => env('JWT_AUDIENCE', 'think-jwt-client'),
