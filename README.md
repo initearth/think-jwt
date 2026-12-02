@@ -6,7 +6,7 @@
 
 - 核心认证逻辑只返回强类型 `Result` / `AuthContext`，认证流程不感知 HTTP 响应细节。
 - 业务码枚举 `JwtErrorCode` 同时是 `think-enum` 增强枚举与 `think-response` 描述枚举，消息由统一契约提供。
-- 响应由 `think-response` 的 `Formatter` 渲染；字段别名、`error_code` 策略与消息解析链全部生效。
+- 响应由 `think-response` 的 `Formatter` 渲染；固定五字段结构、`http_status` 策略与消息解析链全部生效。
 - 默认认证模型为 **单 Token 模式**：`access_only` 只签发 Access Token，并通过 `jti` denylist 支持 logout。
 - 可选的 `access_refresh` 模式采用 **短 Access Token + 独立 Refresh Token + 轮换检测**。
 - 不做历史兼容：旧版本 token 一律无效，升级后客户端必须重新登录。
@@ -21,8 +21,8 @@
 | PHP | `>=8.4` | |
 | topthink/framework | `^8.1` | |
 | firebase/php-jwt | `^7.2` | |
-| initearth/think-response | `^3.0` | 响应与异常渲染层 |
-| initearth/think-enum | `^3.1` | 枚举与多语言底座 |
+| initearth/think-response | `^4.0` | 响应与异常渲染层 |
+| initearth/think-enum | `^3.2` | 枚举与多语言底座 |
 
 ## 安装
 
@@ -198,8 +198,8 @@ return [
 
 - 依赖链：`think-jwt` 同时依赖 `think-response` 与 `think-enum`，`think-response` 也依赖 `think-enum`，三者共享 PHP 8.4 / ThinkPHP 8.1 基线。
 - 错误码：`ResponseCode` 基于 `DescribableEnum` 并约束 `BackedEnum`；`JwtErrorCode` 同时实现 `EnhancedEnum` 与 `DescribedEnum`，`status()` 返回 `ResponseStatus`，避免字符串状态漂移。
-- 自动注册：服务启动时把 `JwtErrorCode::class` 追加到 `response.enum`，无需应用手工登记；已有枚举配置会被保留。
-- 响应渲染：`ResultRenderer` 直接调用 `Formatter::format()` / `success()` / `fail()`，字段别名、`error_code`、`strict_code` 与数据归一化规则均由 `think-response` 控制。
+- 枚举登记：应用需在 `config/response.php` 的 `enum` 中加入 `\Initearth\ThinkJwt\Enums\JwtErrorCode::class`，响应层才会读取 JWT 业务码消息。
+- 响应渲染：`ResultRenderer` 通过 `ArrayFormatter` 输出数组、通过 `Formatter` 输出 `JsonResponse`；固定 schema、`http_status`、`strict_code` 与数据归一化规则均由 `think-response` 控制。
 - 异常渲染：`ResponsiveJwtException` 在未显式传消息时返回 `null`，让 `think-response` 异常处理器按业务码解析消息；`401xxx` / `500xxx` 均通过其码值校验。
 - 消息优先级：显式消息 → `enums` 语言包 → `response.messages` → `JwtErrorCode` 内置文案 → `think-response` 默认消息。
 

@@ -18,8 +18,8 @@
         "php": ">=8.4",
         "topthink/framework": "^8.1",
         "firebase/php-jwt": "^7.2",
-        "initearth/think-enum": "^3.1",
-        "initearth/think-response": "^3.0"
+        "initearth/think-enum": "^3.2",
+        "initearth/think-response": "^4.0"
     },
     "require-dev": {
         "phpunit/phpunit": "^11.5",

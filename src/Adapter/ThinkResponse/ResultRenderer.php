@@ -4,14 +4,25 @@ declare(strict_types=1);
 
 namespace Initearth\ThinkJwt\Adapter\ThinkResponse;
 
+use Initearth\ThinkJwt\Contracts\Result;
+use Initearth\ThinkResponse\Contracts\ArrayFormatter as ArrayFormatterContract;
 use Initearth\ThinkResponse\Contracts\Formatter as FormatterContract;
 use Initearth\ThinkResponse\Http\JsonResponse;
-use Initearth\ThinkJwt\Contracts\Result;
+use LogicException;
 
 final readonly class ResultRenderer
 {
-    public function __construct(private FormatterContract $formatter)
-    {
+    private ArrayFormatterContract $arrayFormatter;
+
+    public function __construct(
+        private FormatterContract $formatter,
+        ?ArrayFormatterContract $arrayFormatter = null,
+    ) {
+        if ($arrayFormatter === null && !$formatter instanceof ArrayFormatterContract) {
+            throw new LogicException('ResultRenderer requires an array-capable response formatter.');
+        }
+
+        $this->arrayFormatter = $arrayFormatter ?? $formatter;
     }
 
     /**
@@ -19,12 +30,11 @@ final readonly class ResultRenderer
      */
     public function toArray(Result $result): array
     {
-        return $this->formatter->format(
+        return $this->arrayFormatter->format(
             $result->data,
             $result->message,
             $result->code,
             $result->error,
-            !$result->code->isSuccess(),
         );
     }
 

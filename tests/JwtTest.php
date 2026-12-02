@@ -13,7 +13,6 @@ use Initearth\ThinkResponse\Contracts\DescribedEnum;
 use Initearth\ThinkResponse\Contracts\Formatter;
 use Initearth\ThinkResponse\Contracts\ResponsiveException;
 use Initearth\ThinkResponse\Enums\ResponseStatus;
-use Initearth\ThinkResponse\Support\EnumRegistry;
 use Initearth\ThinkResponse\Support\Formatter as ResponseFormatter;
 use Initearth\ThinkResponse\Value\ResponseConfig;
 use Initearth\ThinkJwt\Adapter\Think\BearerTokenExtractor;
@@ -71,13 +70,11 @@ final class JwtTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        EnumRegistry::clear();
         $this->containerSnapshot = Container::getInstance();
     }
 
     protected function tearDown(): void
     {
-        EnumRegistry::clear();
         Container::setInstance($this->containerSnapshot);
         parent::tearDown();
     }
@@ -722,18 +719,17 @@ final class JwtTest extends TestCase
         self::assertIsObject($failure['data']);
     }
 
-    public function testRendererHonoursThinkResponseFormatterConfig(): void
+    public function testRendererHonoursThinkResponseMessageConfig(): void
     {
         $formatter = new ResponseFormatter(ResponseConfig::fromArray([
-            'enum'   => JwtErrorCode::class,
-            'fields' => ['message' => ['show' => true, 'alias' => 'msg']],
+            'enum'     => JwtErrorCode::class,
+            'messages' => [401005 => '配置覆盖消息'],
         ]));
 
         $payload = (new ResultRenderer($formatter))->toArray($this->service()->verify(''));
 
-        self::assertArrayHasKey('msg', $payload);
-        self::assertArrayNotHasKey('message', $payload);
-        self::assertSame('未提供令牌', $payload['msg']);
+        self::assertSame('配置覆盖消息', $payload['message']);
+        self::assertSame(['status', 'code', 'message', 'data', 'error'], array_keys($payload));
     }
 
     public function testRendererRenderPreservesErrorAndFailCodes(): void
@@ -1092,7 +1088,7 @@ final class JwtTest extends TestCase
         $actual->verify($pair->accessToken);
     }
 
-    public function testThinkServiceRegistersEnumWithoutHijackingResponseConfig(): void
+    public function testThinkServiceDoesNotModifyResponseConfig(): void
     {
         $app = new App();
         $config = new Config();
@@ -1109,7 +1105,6 @@ final class JwtTest extends TestCase
         $responseConfig = $config->get('response', []);
         self::assertIsArray($responseConfig);
         self::assertSame(['ExistingEnum'], $responseConfig['enum'] ?? null);
-        self::assertContains(JwtErrorCode::class, EnumRegistry::enums());
 
         self::assertInstanceOf(JwtConfig::class, $app->make(JwtConfig::class));
         self::assertInstanceOf(Authenticate::class, $app->make(Authenticate::class));

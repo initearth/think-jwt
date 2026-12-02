@@ -21,13 +21,11 @@ use Initearth\ThinkJwt\Domain\Scheme\AccessOnlyScheme;
 use Initearth\ThinkJwt\Domain\Scheme\AccessRefreshScheme;
 use Initearth\ThinkJwt\Domain\Scheme\TokenScheme;
 use Initearth\ThinkJwt\Domain\TokenDecoder;
-use Initearth\ThinkJwt\Enums\JwtErrorCode;
 use Initearth\ThinkJwt\Enums\TokenMode;
 use Initearth\ThinkJwt\Infrastructure\AtomicClaim\AtomicClaimDriverFactory;
 use Initearth\ThinkJwt\Infrastructure\RandomIdGenerator;
 use Initearth\ThinkJwt\Infrastructure\SystemClock;
 use Initearth\ThinkJwt\Infrastructure\ThinkCacheTokenStore;
-use Initearth\ThinkResponse\Support\EnumRegistry;
 use RuntimeException;
 use think\App;
 use think\Cache;
@@ -39,8 +37,6 @@ final class Service extends ThinkService
 {
     public function register(): void
     {
-        EnumRegistry::register(JwtErrorCode::class);
-
         $this->app->bind(JwtConfig::class, static function (App $app): JwtConfig {
             $config = $app->make('config');
             if (!$config instanceof Config) {
