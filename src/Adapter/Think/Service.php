@@ -47,7 +47,22 @@ final class Service extends ThinkService
 
         $this->app->bind(Clock::class, SystemClock::class);
         $this->app->bind(IdGenerator::class, RandomIdGenerator::class);
-        $this->app->bind(TokenStore::class, ThinkCacheTokenStore::class);
+        $this->app->bind(TokenStore::class, static function (App $app): TokenStore {
+            $config = $app->make('config');
+            if (!$config instanceof Config) {
+                throw new RuntimeException('ThinkPHP config service is unavailable.');
+            }
+
+            /** @var array<string, mixed> $rawConfig */
+            $rawConfig = (array) $config->get('jwt', []);
+            $strict = filter_var(
+                $rawConfig['require_atomic_token_store'] ?? false,
+                FILTER_VALIDATE_BOOL,
+            );
+
+            return new ThinkCacheTokenStore($strict === true);
+        });
+
         $this->app->bind(HeaderInspector::class, HeaderInspector::class);
         $this->app->bind(TokenDecoder::class, TokenDecoder::class);
         $this->app->bind(TokenManager::class, \Initearth\ThinkJwt\Domain\TokenManager::class);

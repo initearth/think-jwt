@@ -36,6 +36,11 @@ final class Auth
 
     private function render(Result $result): ThinkResponse
     {
-        return app(ResultRenderer::class)->render($result);
+        $renderer = app(ResultRenderer::class);
+        if (!$renderer instanceof ResultRenderer) {
+            throw new \LogicException('Unable to resolve ResultRenderer.');
+        }
+
+        return $renderer->render($result);
     }
 }

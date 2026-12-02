@@ -23,6 +23,7 @@ jobs:
         with:
           php-version: ${{ matrix.php }}
           coverage: none
+          extensions: openssl, sodium
 
       - name: Validate composer.json
         working-directory: think-jwt
@@ -30,11 +31,15 @@ jobs:
 
       - name: Install dependencies
         working-directory: think-jwt
-        run: composer install --prefer-dist --no-interaction --no-progress
+        run: composer update --prefer-stable --no-interaction --no-progress
+
+      - name: Show resolved dependencies
+        working-directory: think-jwt
+        run: composer show --direct
 
       - name: Run tests
         working-directory: think-jwt
-        run: composer test
+        run: composer test -- --fail-on-skipped
 
       - name: Run static analysis
         working-directory: think-jwt
@@ -54,6 +59,7 @@ jobs:
         with:
           php-version: '8.4'
           coverage: none
+          extensions: openssl, sodium
 
       - name: Install lowest dependencies
         working-directory: think-jwt
@@ -61,7 +67,7 @@ jobs:
 
       - name: Run tests
         working-directory: think-jwt
-        run: composer test
+        run: composer test -- --fail-on-skipped
 
       - name: Run static analysis
         working-directory: think-jwt

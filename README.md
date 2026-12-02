@@ -60,6 +60,9 @@ return [
     'absolute_session_ttl' => 30 * 24 * 60 * 60,
     'leeway'               => 30,
 
+    // 设为 true 时，非原子缓存驱动上的刷新会失败而不是降级为不安全模式。
+    'require_atomic_token_store' => env('JWT_REQUIRE_ATOMIC_TOKEN_STORE', '0'),
+
     'issuer'   => env('JWT_ISSUER', 'think-jwt'),
     'audience' => env('JWT_AUDIENCE', 'think-jwt-client'),
 ];
@@ -73,7 +76,8 @@ return [
 - RS256 的 `secret` 必须是至少 2048 位的 PEM 私钥，`public_key` 必须是对应 PEM 公钥
 - EdDSA 需要 `ext-sodium`，`secret` 为 64 字节私钥，`public_key` 为 32 字节公钥（均使用 base64url 字符串）
 - `active_key_id` 必须存在于 `keys`
-- 生产环境建议使用 Redis/Memcached 等支持原子占位的缓存驱动；不支持原子占位的驱动只能提供尽力而为的单进程防重放，不能保证多进程并发下的刷新令牌轮换安全
+- 生产环境建议使用 Redis/Memcached 等支持原子占位的缓存驱动；不支持原子占位的驱动只能提供尽力而为的单进程防重放
+- 如需 fail-closed，请把 `require_atomic_token_store` 设为 `1`；此时非原子缓存驱动上的刷新会直接失败，而不是降级为不安全模式
 
 ## 使用
 
@@ -81,7 +85,7 @@ return [
 
 `Result` 携带业务码、可选自定义消息、数据、错误和内部上下文。默认消息由响应层根据业务码解析。`ResultRenderer` 由容器注入 `think-response` 的 `Formatter`。
 
-`verify()` 成功后，`Result::$claims` 提供 `jti / sid / sub / iat / nbf / exp / abs / iss / aud`；中间件会把它写入 `$request->jwtClaims`。`$result->context` 只用于日志或调试，不参与响应渲染。
+`verify()` 成功后，`Result::$claims` 是 `Claims` 对象，公开属性为 `jwtId / sessionId / subject / issuedAt / notBefore / expiration / absoluteExpiresAt / issuer / audience`；JWT 声明短名 `jti / sid / sub / ...` 只在 `toPayload()` 返回值中出现。中间件会把 `Claims` 写入 `$request->jwtClaims`。`$result->context` 只用于日志或调试，不参与响应渲染，也不应被序列化进响应。
 
 ```php
 use Initearth\ThinkJwt\Adapter\Think\Facade\Jwt;
@@ -92,7 +96,7 @@ $issued = Jwt::issue('user-1', ['user_id' => 12]);
 
 $verified = Jwt::verify();          // 未传 token 时从 Authorization: Bearer 提取
 $refreshed = Jwt::refresh();        // 旧 refresh token 立即轮换失效
-$revoked = Jwt::revoke();           // 撤销 access token 与整个会话
+$revoked = Jwt::revoke();           // 接受 access token 或 refresh token，撤销整个会话
 
 $response = app(ResultRenderer::class)->render($verified);
 ```
@@ -106,7 +110,7 @@ $payload = app(ResultRenderer::class)->toArray($verified);
 //   'code' => 200000,
 //   'message' => '操作成功',
 //   'data' => [...],
-//   'error' => {},
+//   'error' => (object) [],
 // ]
 ```
 
@@ -145,15 +149,16 @@ return [
 | `401001` | 令牌格式异常 |
 | `401002` | 签名无效 |
 | `401003` | 令牌尚未生效 |
-| `401004` | 载荷无效 |
+| `401004` | 令牌载荷无效 |
 | `401005` | 未提供令牌 |
 | `401006` | 令牌已过期 |
 | `401007` | 令牌已注销 |
-| `401009` | 算法不被接受 |
-| `401010` | 密钥标识无效 |
+| `401008` | 令牌声明不被接受 |
+| `401009` | 令牌算法不被接受 |
+| `401010` | 令牌密钥标识无效 |
 | `401011` | 令牌类型不匹配 |
 | `401012` | 会话已失效 |
-| `401013` | 刷新令牌被复用 |
+| `401013` | 刷新令牌已被使用 |
 | `401014` / `401015` | issuer / audience 不匹配 |
 | `500100` | 令牌签发失败 |
 | `500101` | JWT 密钥配置无效 |
@@ -201,9 +206,13 @@ composer test
 composer analyse
 ```
 
-测试覆盖：配置校验、签发/验签、类型隔离、刷新轮换与并发复用检测、注销、篡改签名、`alg`/`kid` 攻击、过期、issuer/audience、缓存 TTL、Result 渲染契约、Bearer 提取、中间件、翻译 provider 与状态映射。
+测试场景清单：配置校验、签发/验签、密钥轮换、类型隔离、刷新轮换与重放检测、注销、篡改签名、`alg`/`kid` 攻击、过期、issuer/audience、缓存 TTL、Result 渲染与状态映射、Bearer 提取、中间件、翻译 provider。并发刷新检测通过缓存 handler 替身验证不同原子路径；真实驱动的并发行为取决于所选缓存后端。
+
+CI 会在安装 `openssl`/`sodium` 后以 `--fail-on-skipped` 运行测试，避免关键算法分支被静默跳过。
 
 ## 示例
+
+`examples/` 仅作接入参考；实际发布的配置以 `composer.json` 中 `extra.think.config` 指向的 `config/config.php` 为准。
 
 - `examples/config/jwt.php`
 - `examples/controller/Auth.php`

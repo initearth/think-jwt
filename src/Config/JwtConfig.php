@@ -113,8 +113,21 @@ final readonly class JwtConfig
             throw JwtException::of(JwtErrorCode::KeyInvalid);
         }
 
-        $details = openssl_pkey_get_details($private);
-        if ($details === false || ($details['bits'] ?? 0) < 2048) {
+        $privateDetails = openssl_pkey_get_details($private);
+        $publicDetails = openssl_pkey_get_details($public);
+        if ($privateDetails === false || $publicDetails === false) {
+            throw JwtException::of(JwtErrorCode::KeyInvalid);
+        }
+
+        $privateKeyMaterial = $privateDetails['key'] ?? null;
+        $publicKeyMaterial = $publicDetails['key'] ?? null;
+        if (($privateDetails['type'] ?? null) !== OPENSSL_KEYTYPE_RSA
+            || ($publicDetails['type'] ?? null) !== OPENSSL_KEYTYPE_RSA
+            || ($privateDetails['bits'] ?? 0) < 2048
+            || ($publicDetails['bits'] ?? 0) < 2048
+            || !is_string($privateKeyMaterial)
+            || !is_string($publicKeyMaterial)
+            || !hash_equals($privateKeyMaterial, $publicKeyMaterial)) {
             throw JwtException::of(JwtErrorCode::KeyInvalid);
         }
     }

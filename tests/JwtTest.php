@@ -23,7 +23,9 @@ use Initearth\ThinkJwt\Adapter\ThinkResponse\ResultRenderer;
 use Initearth\ThinkJwt\Application\JwtService;
 use Initearth\ThinkJwt\Config\JwtConfig;
 use Initearth\ThinkJwt\Contracts\Clock;
+use Initearth\ThinkJwt\Contracts\IdGenerator;
 use Initearth\ThinkJwt\Contracts\Result;
+use Initearth\ThinkJwt\Contracts\TokenManager as TokenManagerContract;
 use Initearth\ThinkJwt\Domain\HeaderInspector;
 use Initearth\ThinkJwt\Domain\TokenDecoder;
 use Initearth\ThinkJwt\Domain\TokenManager;
@@ -47,6 +49,21 @@ require_once dirname(__DIR__) . '/vendor/topthink/framework/src/helper.php';
 final class JwtTest extends TestCase
 {
     private const string SECRET = '0123456789abcdef0123456789abcdef';
+    private const string ROTATED_SECRET = 'fedcba9876543210fedcba9876543210';
+
+    private object $containerSnapshot;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->containerSnapshot = Container::getInstance();
+    }
+
+    protected function tearDown(): void
+    {
+        Container::setInstance($this->containerSnapshot);
+        parent::tearDown();
+    }
 
     public function testErrorCodeContractIsDerivedFromCodePrefix(): void
     {
@@ -60,6 +77,27 @@ final class JwtTest extends TestCase
 
         self::assertSame(500, JwtErrorCode::CacheError->httpStatus());
         self::assertSame(ResponseStatus::Fail, JwtErrorCode::CacheError->status());
+    }
+
+    public function testAllErrorCodesKeepPrefixDerivedStatus(): void
+    {
+        $renderer = new ResultRenderer($this->formatter());
+
+        foreach (JwtErrorCode::cases() as $code) {
+            if ($code->code() < 400000) {
+                continue;
+            }
+
+            $expected = $code->code() >= 500000 ? ResponseStatus::Fail : ResponseStatus::Error;
+            self::assertSame($expected, $code->status(), $code->name);
+
+            $payload = $renderer->toArray(Result::failure($code));
+            self::assertSame(
+                $expected === ResponseStatus::Fail ? 'fail' : 'error',
+                $payload['status'] ?? null,
+                $code->name,
+            );
+        }
     }
 
     public function testErrorCodeImplementsSharedEnumAndDescriptionContracts(): void
@@ -227,11 +265,51 @@ final class JwtTest extends TestCase
         }
     }
 
+    public function testRefreshDoesNotBurnTokenWhenReplacementCannotBeIssued(): void
+    {
+        $clock = new MutableClock(1_700_000_000);
+        $store = new InMemoryTokenStore($clock);
+        $manager = $this->manager($clock, $store);
+        $pair = $manager->issue('user-1');
+
+        $failingIds = new class implements IdGenerator {
+            public function generate(): string
+            {
+                throw new \RuntimeException('id generator unavailable');
+            }
+        };
+        $failingManager = $this->managerForConfig($this->config(), $clock, $store, $failingIds);
+
+        try {
+            $failingManager->refresh($pair->refreshToken);
+            self::fail('签发失败时必须抛出异常');
+        } catch (\RuntimeException $e) {
+            self::assertSame('id generator unavailable', $e->getMessage());
+        }
+
+        $refreshed = $manager->refresh($pair->refreshToken);
+
+        self::assertNotSame($pair->refreshToken, $refreshed->refreshToken);
+    }
+
     public function testRevokeInvalidatesAccessAndSession(): void
     {
         $manager = $this->manager();
         $pair = $manager->issue('user-1');
         $manager->revoke($pair->accessToken);
+
+        $this->expectException(JwtException::class);
+        $this->expectExceptionCode(JwtErrorCode::SessionRevoked->code());
+
+        $manager->verify($pair->accessToken);
+    }
+
+    public function testRevokeAcceptsRefreshTokenAndRevokesSession(): void
+    {
+        $manager = $this->manager();
+        $pair = $manager->issue('user-1');
+
+        $manager->revoke($pair->refreshToken);
 
         $this->expectException(JwtException::class);
         $this->expectExceptionCode(JwtErrorCode::SessionRevoked->code());
@@ -320,6 +398,29 @@ final class JwtTest extends TestCase
         $otherManager->verify($pair->accessToken);
     }
 
+    public function testKeyRotationVerifiesTokensFromPreviousKey(): void
+    {
+        $raw = $this->rawConfig();
+        /** @var array<string, array<string, string>> $keys */
+        $keys = $raw['keys'];
+        $keys['old'] = ['algorithm' => 'HS256', 'secret' => self::SECRET];
+        $keys['new'] = ['algorithm' => 'HS256', 'secret' => self::ROTATED_SECRET];
+        $raw['keys'] = $keys;
+        $raw['active_key_id'] = 'old';
+
+        $oldManager = $this->managerForConfig(JwtConfig::fromArray($raw));
+        $oldPair = $oldManager->issue('user-1');
+
+        $raw['active_key_id'] = 'new';
+        $newManager = $this->managerForConfig(JwtConfig::fromArray($raw));
+
+        self::assertSame('user-1', $newManager->verify($oldPair->accessToken)->subject());
+
+        $newPair = $newManager->issue('user-2');
+
+        self::assertSame('new', (new HeaderInspector())->inspect($newPair->accessToken)->keyId);
+    }
+
     public function testServiceMapsDomainExceptionToFailureResult(): void
     {
         $result = $this->service()->verify('');
@@ -338,6 +439,33 @@ final class JwtTest extends TestCase
         $data = $result->data;
         self::assertArrayHasKey('access_token', $data);
         self::assertArrayHasKey('refresh_token', $data);
+    }
+
+    public function testServiceReportsRefreshAndRevokeCodes(): void
+    {
+        $manager = $this->manager();
+        $service = new JwtService($manager);
+        $pair = $manager->issue('user-1');
+
+        $refreshed = $service->refresh($pair->refreshToken);
+        self::assertSame(JwtErrorCode::TokenRefreshed, $refreshed->code);
+        $data = $refreshed->data;
+        self::assertIsArray($data);
+        self::assertArrayHasKey('access_token', $data);
+
+        $revoked = $service->revoke($pair->accessToken);
+        self::assertSame(JwtErrorCode::TokenLoggedOut, $revoked->code);
+    }
+
+    public function testServiceMapsUnexpectedThrowableToFailure(): void
+    {
+        $tokens = $this->createMock(TokenManagerContract::class);
+        $tokens->method('verify')->willThrowException(new \RuntimeException('boom'));
+
+        $result = (new JwtService($tokens))->verify('token');
+
+        self::assertSame(JwtErrorCode::UnexpectedError, $result->code);
+        self::assertInstanceOf(\RuntimeException::class, $result->context);
     }
 
     public function testRendererProducesStandardFiveFieldStructure(): void
@@ -403,6 +531,24 @@ final class JwtTest extends TestCase
         $request = $this->request('Bearer abc.def.ghi');
 
         self::assertSame('abc.def.ghi', (new BearerTokenExtractor($request))->extract());
+    }
+
+    public function testBearerExtractorFallsBackToServerHeaders(): void
+    {
+        $http = new Request();
+        $http->withServer(['HTTP_AUTHORIZATION' => 'bearer fallback-token']);
+        self::assertSame('fallback-token', (new BearerTokenExtractor($http))->extract());
+
+        $redirect = new Request();
+        $redirect->withServer(['REDIRECT_HTTP_AUTHORIZATION' => 'Bearer redirected-token']);
+        self::assertSame('redirected-token', (new BearerTokenExtractor($redirect))->extract());
+    }
+
+    public function testBearerExtractorRejectsNonBearerScheme(): void
+    {
+        $request = $this->request('Basic abc.def.ghi');
+
+        self::assertSame('', (new BearerTokenExtractor($request))->extract());
     }
 
     public function testMiddlewareInjectsAuthenticatedData(): void
@@ -539,6 +685,88 @@ final class JwtTest extends TestCase
         });
     }
 
+    public function testThinkCacheStorePassesTtlAsExpiryForMemcacheAdd(): void
+    {
+        $handler = new class {
+            public string $key = '';
+            public int $flags = -1;
+            public int $ttl = 0;
+
+            public function add(string $key, mixed $value, int $flags, int $ttl): bool
+            {
+                $this->key = $key;
+                $this->flags = $flags;
+                $this->ttl = $ttl;
+
+                return true;
+            }
+        };
+
+        $driver = $this->createMock(Driver::class);
+        $driver->method('getCacheKey')->willReturnCallback(
+            static fn (string $key): string => 'app:' . $key,
+        );
+        $driver->method('handler')->willReturn($handler);
+
+        $cache = $this->createMock(Cache::class);
+        $cache->method('store')->willReturn($driver);
+
+        $this->withThinkCache($cache, static function () use ($handler): void {
+            $store = new ThinkCacheTokenStore();
+
+            self::assertTrue($store->tryRevokeRefresh('jti-6', 11));
+            self::assertSame('app:jwt:refresh:jti-6', $handler->key);
+            self::assertSame(0, $handler->flags);
+            self::assertSame(11, $handler->ttl);
+        });
+    }
+
+    public function testThinkCacheStoreRemovesClaimWhenExpireFails(): void
+    {
+        $handler = new class {
+            public string $deleted = '';
+
+            public function setnx(string $key, mixed $value): bool
+            {
+                return true;
+            }
+
+            public function expire(string $key, int $ttl): bool
+            {
+                return false;
+            }
+
+            public function del(string $key): bool
+            {
+                $this->deleted = $key;
+
+                return true;
+            }
+        };
+
+        $driver = $this->createMock(Driver::class);
+        $driver->method('getCacheKey')->willReturnCallback(
+            static fn (string $key): string => 'app:' . $key,
+        );
+        $driver->method('handler')->willReturn($handler);
+
+        $cache = $this->createMock(Cache::class);
+        $cache->method('store')->willReturn($driver);
+
+        $this->withThinkCache($cache, static function () use ($handler): void {
+            $store = new ThinkCacheTokenStore();
+
+            try {
+                $store->tryRevokeRefresh('jti-7', 13);
+                self::fail('expire 失败时必须抛 CacheError');
+            } catch (JwtException $e) {
+                self::assertSame(JwtErrorCode::CacheError, $e->errorCode);
+            }
+
+            self::assertSame('app:jwt:refresh:jti-7', $handler->deleted);
+        });
+    }
+
     public function testThinkCacheStoreFallsBackToLogicalCacheKey(): void
     {
         /** @var array<string, bool> $values */
@@ -577,6 +805,66 @@ final class JwtTest extends TestCase
             self::assertFalse($store->tryRevokeRefresh('jti-4', 9));
             self::assertContains('jwt:refresh:jti-4', $seen);
         });
+    }
+
+    public function testThinkCacheStoreReportsWriteFailureOnRevoke(): void
+    {
+        $cache = $this->createMock(Cache::class);
+        $cache->method('set')->willReturn(false);
+
+        $this->withThinkCache($cache, function (): void {
+            $store = new ThinkCacheTokenStore();
+
+            $this->expectException(JwtException::class);
+            $this->expectExceptionCode(JwtErrorCode::CacheError->code());
+
+            $store->revokeAccess('jti-5', 10);
+        });
+    }
+
+    public function testThinkCacheStoreCanRejectNonAtomicFallback(): void
+    {
+        $driver = $this->createMock(Driver::class);
+        $driver->method('getCacheKey')->willReturnCallback(
+            static fn (string $key): string => 'app:' . $key,
+        );
+        $driver->method('handler')->willReturn(new \stdClass());
+
+        $cache = $this->createMock(Cache::class);
+        $cache->method('store')->willReturn($driver);
+
+        $this->withThinkCache($cache, static function (): void {
+            $store = new ThinkCacheTokenStore(true);
+
+            try {
+                $store->tryRevokeRefresh('jti-8', 9);
+                self::fail('严格模式下非原子缓存必须拒绝刷新');
+            } catch (JwtException $e) {
+                self::assertSame(JwtErrorCode::CacheError, $e->errorCode);
+            }
+        });
+    }
+
+    public function testThinkCacheStoreDoesNotDoubleWrapCacheError(): void
+    {
+        $app = new App();
+        $app->instance('cache', new \stdClass());
+        $previous = Container::getInstance();
+        Container::setInstance($app);
+
+        try {
+            $store = new ThinkCacheTokenStore();
+
+            try {
+                $store->tryRevokeRefresh('jti-9', 9);
+                self::fail('缓存服务类型错误时必须抛 CacheError');
+            } catch (JwtException $e) {
+                self::assertSame(JwtErrorCode::CacheError, $e->errorCode);
+                self::assertNull($e->getPrevious());
+            }
+        } finally {
+            Container::setInstance($previous);
+        }
     }
 
     public function testServiceVerifyExposesClaims(): void
@@ -746,6 +1034,71 @@ final class JwtTest extends TestCase
         self::assertSame(['role' => 'admin'], $manager->verify($pair->accessToken)->data);
     }
 
+    public function testConfigRejectsMismatchedRsaPublicKey(): void
+    {
+        if (!extension_loaded('openssl')) {
+            self::markTestSkipped('openssl extension is required for RS256.');
+        }
+
+        $privateKey = <<<'PEM'
+        -----BEGIN PRIVATE KEY-----
+        MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCnbyJUn8opHQFx
+        2AtxLimF9y7+cvl+OgJWOyfOBSKMRWW7cjwN4aJzK9IOXEOEcfTuaenQLU1qdkGi
+        NXw2T/PAVHqlfk3EcjauWXPPpqSLk0LSFwSJa9Z2NRQWT9i9opDMm8sZnulaWfG9
+        vSO8jAuz3L2MXh415pRtmnt1nBdGIYRQjEEz3uznYdmLNIv/xg/cT9/qHOU/ZfM5
+        3UOT6QkJqwgvGxivv1w4fbroHJ/94n83RytPc6lPJ4VPkbTyQHO4uuKXY/mWeruW
+        0ZzIHInUmb/T+4OT1Afs1NsO4f+3sRiJGSwWBFLt4ZWkh7ORcsl+mUZVz7aDJ/Yg
+        +0t56mcrAgMBAAECggEAIUlZ1OMTiMrob56Y375iqOx0XkezTCHyNvx5tF6W+LYP
+        PI3AXK4f4q+yigJTtfAF1qQdxLJM8r5h3AKwGAgbGIBzBZWvlj9ymYTVHlIt4kW7
+        ghLrZvqWX1e8D5d+Km04RkUuwoAyOjEpeyQwB5r79J0M3ewUK3kUxxlwM/h9NAbA
+        /yrL1grRhJHClIOa3UQ+u6zKtZEdQYsX3szinXon9hNXbPmEFRH48CuTvZUhr358
+        r3oza2u0NikYp0oceD+H6sgWLwZ4z9GP8gA4TMCOz6GT/ZjB+35nVjpsgcMkRrCY
+        tw2h0BxDYaiYz9gpPCUgGQctD34NGEEXXK7ODT6/gQKBgQDmrhg/dcyfME8UtiTl
+        gxVDc0fCWwCQfJiSOflSK6q1tlm/DbaPYaLDBXsqvAEIOYhDTPiOXHVAj07dhH2X
+        4ZYLZAxGwpWy8dK5jJGYJQ6HqdrsYQkJ7xO523q85ur2h2RaLFNkvN16At58zgFg
+        iiOl6yvR4vIlOYkxpoRXdKxZwQKBgQC5z+JuYc8dSy2WCzp0+bYzqiLtlw1XwRYC
+        3aXdhAzwtIhAk79870l+ut59hdNC866o9wqhogolg9V01lJ2f3ahbFGxFrapZAZs
+        bOvlpt6L3BrExKaFvfjlWUAgyQzTRsy+10EdZNxZrQ+Vjs7shDUZl2krdgveEVzp
+        0J61ENbD6wKBgQC4+ZFoEcXrQImpSgV8JQi/9YjtSJvDQKX3W5WZVnqlC3wbv5tM
+        jjY9u/9v3SHWvouNrAMD5RAAnOnYp40uZS40JB3T/+SagV9Aen+lSNHF52YtdgIR
+        fSyMNHrPTzvKQ/csd67HcMsIM5TE70wbZaoAOfwBacJSJzjkH2qv1lb+AQKBgEBe
+        OpOAgI4mT+lthFenda3aH3Vs4Wtn8ScW/3GIYC82awjr5ebyweQL+i1DodbMsdHI
+        mr85cghi7hwmbrSsHT14V6hgNPDjPLJs3R9WOjv7CK7nbMRh9goFbAivfSjnmt/1
+        k5IKMadDI2Xs7dPTTM3LvNwYba4FF8nLwl75MVz3AoGAfVsaHDeRfMz/a37kPoyp
+        8WvP7AuBXXpHi7Y0kYTpmmrepV+7gKtDWG7Z1qehxzeACqKRlcf+u0JdzYCw33Fl
+        Xto+ES7XQW37hhINNilNAi8/jftAET6qjU6NSs0K8CEmoJkY6dr7s+B3tJ964R+m
+        qIkwahNonjfw4mh4PV1NXXo=
+        -----END PRIVATE KEY-----
+        PEM;
+
+        $publicKey = <<<'PEM'
+        -----BEGIN PUBLIC KEY-----
+        MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuzWHNM5f+amCjQztc5QT
+        fJfzCC5J4nuW+L/aOxZ4f8J3FrewM2c/dufrnmedsApb0By7WhaHlcqCh/ScAPyJ
+        hzkPYLae7bTVro3hok0zDITR8F6SJGL42JAEUk+ILkPI+DONM0+3vzk6Kvfe548t
+        u4czCuqU8BGVOlnp6IqBHhAswNMM78pos/2z0CjPM4tbeXqSTTbNkXRboxjU29vS
+        opcT51koWOgiTf3C7nJUoMWZHZI5HqnIhPAG9yv8HAgNk6CMk2CadVHDo4IxjxTz
+        TTqo1SCSH2pooJl9O8at6kkRYsrZWwsKlOFE2LUce7ObnXsYihStBUDoeBQlGG/B
+        wQIDAQAB
+        -----END PUBLIC KEY-----
+        PEM;
+
+        $raw = $this->rawConfig();
+        /** @var array<string, array<string, string>> $keys */
+        $keys = $raw['keys'];
+        $keys['main'] = [
+            'algorithm'  => 'RS256',
+            'secret'     => $privateKey,
+            'public_key' => $publicKey,
+        ];
+        $raw['keys'] = $keys;
+
+        $this->expectException(JwtException::class);
+        $this->expectExceptionCode(JwtErrorCode::KeyInvalid->code());
+
+        JwtConfig::fromArray($raw);
+    }
+
     public function testConfigAcceptsEdDsaKeyPairAndVerifiesWithPublicKey(): void
     {
         if (!extension_loaded('sodium')) {
@@ -820,6 +1173,7 @@ final class JwtTest extends TestCase
         string $issuer = 'think-jwt',
         ?string $audience = null,
         ?int $leeway = null,
+        ?IdGenerator $ids = null,
     ): TokenManager {
         $raw = $this->rawConfig();
         $raw['issuer'] = $issuer;
@@ -830,13 +1184,14 @@ final class JwtTest extends TestCase
             $raw['leeway'] = $leeway;
         }
 
-        return $this->managerForConfig(JwtConfig::fromArray($raw), $clock, $store);
+        return $this->managerForConfig(JwtConfig::fromArray($raw), $clock, $store, $ids);
     }
 
     private function managerForConfig(
         JwtConfig $config,
         ?Clock $clock = null,
         ?InMemoryTokenStore $store = null,
+        ?IdGenerator $ids = null,
     ): TokenManager {
         $clock ??= new MutableClock(1_700_000_000);
         $store ??= new InMemoryTokenStore($clock);
@@ -844,7 +1199,7 @@ final class JwtTest extends TestCase
         return new TokenManager(
             $config,
             $clock,
-            new SequentialIdGenerator(),
+            $ids ?? new SequentialIdGenerator(),
             $store,
             new TokenDecoder($config, new HeaderInspector(), $clock),
         );

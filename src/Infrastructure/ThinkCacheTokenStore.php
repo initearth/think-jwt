@@ -7,12 +7,17 @@ namespace Initearth\ThinkJwt\Infrastructure;
 use Initearth\ThinkJwt\Contracts\TokenStore;
 use Initearth\ThinkJwt\Enums\JwtErrorCode;
 use Initearth\ThinkJwt\Exception\JwtException;
+use ReflectionMethod;
 use think\Cache;
 use Throwable;
 
 final readonly class ThinkCacheTokenStore implements TokenStore
 {
     private const string PREFIX = 'jwt:';
+
+    public function __construct(private readonly bool $requireAtomicClaim = false)
+    {
+    }
 
     public function isAccessRevoked(string $jti): bool
     {
@@ -44,6 +49,9 @@ final readonly class ThinkCacheTokenStore implements TokenStore
             if ($claimed !== null) {
                 return $claimed;
             }
+            if ($this->requireAtomicClaim) {
+                throw new JwtException(JwtErrorCode::CacheError);
+            }
 
             if ($cache->has($key)) {
                 return false;
@@ -54,6 +62,8 @@ final readonly class ThinkCacheTokenStore implements TokenStore
             }
 
             return true;
+        } catch (JwtException $e) {
+            throw $e;
         } catch (Throwable $e) {
             throw JwtException::of(JwtErrorCode::CacheError, $e);
         }
@@ -72,7 +82,12 @@ final readonly class ThinkCacheTokenStore implements TokenStore
     private function tryAtomicClaim(object $handler, string $cacheKey, int $ttl): ?bool
     {
         if (method_exists($handler, 'add')) {
-            return (bool) $handler->add($cacheKey, true, $ttl);
+            $parameters = (new ReflectionMethod($handler, 'add'))->getNumberOfParameters();
+            $acquired = $parameters >= 4
+                ? $handler->add($cacheKey, true, 0, $ttl)
+                : $handler->add($cacheKey, true, $ttl);
+
+            return (bool) $acquired;
         }
 
         if (method_exists($handler, 'set')) {
@@ -92,7 +107,15 @@ final readonly class ThinkCacheTokenStore implements TokenStore
             if (!$handler->setnx($cacheKey, true)) {
                 return false;
             }
-            $handler->expire($cacheKey, $ttl);
+            if (!$handler->expire($cacheKey, $ttl)) {
+                if (method_exists($handler, 'del')) {
+                    $handler->del($cacheKey);
+                } elseif (method_exists($handler, 'delete')) {
+                    $handler->delete($cacheKey);
+                }
+
+                throw new JwtException(JwtErrorCode::CacheError);
+            }
 
             return true;
         }
@@ -121,7 +144,9 @@ final readonly class ThinkCacheTokenStore implements TokenStore
         }
 
         try {
-            cache($key, true, $ttl);
+            if (!cache($key, true, $ttl)) {
+                throw new JwtException(JwtErrorCode::CacheError);
+            }
         } catch (Throwable $e) {
             throw JwtException::of(JwtErrorCode::CacheError, $e);
         }

@@ -3,6 +3,8 @@ parameters:
     paths:
         - src
         - tests
+        - config
+        - examples
     bootstrapFiles:
         - vendor/autoload.php
     scanFiles:

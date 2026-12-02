@@ -61,6 +61,13 @@ final readonly class TokenManager implements TokenManagerContract
             throw JwtException::of(JwtErrorCode::SessionRevoked);
         }
 
+        $replacement = $this->issuePair(
+            $claims->subject,
+            $claims->data,
+            $claims->sessionId,
+            $claims->absoluteExpiresAt,
+        );
+
         // Keep the replay marker for as long as JWT::$leeway can still accept this token.
         $replayTtl = max(
             0,
@@ -71,20 +78,26 @@ final readonly class TokenManager implements TokenManagerContract
             throw JwtException::of(JwtErrorCode::RefreshTokenReused);
         }
 
-        return $this->issuePair(
-            $claims->subject,
-            $claims->data,
-            $claims->sessionId,
-            $claims->absoluteExpiresAt,
-        );
+        return $replacement;
     }
 
     public function revoke(string $token): void
     {
-        $claims = $this->decoder->decode($token, TokenType::Access);
+        try {
+            $claims = $this->decoder->decode($token, TokenType::Access);
+        } catch (JwtException $e) {
+            if ($e->errorCode !== JwtErrorCode::TokenTypeInvalid) {
+                throw $e;
+            }
+
+            $claims = $this->decoder->decode($token, TokenType::Refresh);
+        }
+
         $now = $this->clock->now();
 
-        $this->store->revokeAccess($claims->jwtId, max(0, $claims->expiration - $now));
+        if ($claims->type === TokenType::Access) {
+            $this->store->revokeAccess($claims->jwtId, max(0, $claims->expiration - $now));
+        }
         $this->store->revokeSession($claims->sessionId, max(0, $claims->absoluteExpiresAt - $now));
     }
 

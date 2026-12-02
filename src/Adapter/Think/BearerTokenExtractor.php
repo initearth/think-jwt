@@ -15,9 +15,11 @@ final readonly class BearerTokenExtractor implements TokenExtractor
 
     public function extract(): string
     {
-        $header = $this->request->header('authorization')
-            ?: $this->request->header('HTTP_AUTHORIZATION')
-            ?: $this->request->header('REDIRECT_HTTP_AUTHORIZATION');
+        $header = $this->request->header('authorization');
+        if (!is_string($header) || trim($header) === '') {
+            $header = $this->request->server('HTTP_AUTHORIZATION')
+                ?: $this->request->server('REDIRECT_HTTP_AUTHORIZATION');
+        }
 
         if (!is_string($header)) {
             return '';
