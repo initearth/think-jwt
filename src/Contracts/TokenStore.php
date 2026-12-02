@@ -10,9 +10,7 @@ interface TokenStore
 
     public function revokeAccess(string $jti, int $ttl): void;
 
-    public function isRefreshRevoked(string $jti): bool;
-
-    public function revokeRefresh(string $jti, int $ttl): void;
+    public function tryRevokeRefresh(string $jti, int $ttl): bool;
 
     public function isSessionRevoked(string $sessionId): bool;
 

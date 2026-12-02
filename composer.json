@@ -25,6 +25,10 @@
         "phpunit/phpunit": "^11.5",
         "phpstan/phpstan": "^2.1"
     },
+    "suggest": {
+        "ext-openssl": "使用 RS256 时需要。",
+        "ext-sodium": "使用 EdDSA 时需要。"
+    },
     "autoload": {
         "psr-4": {
             "Initearth\\ThinkJwt\\": "src/"

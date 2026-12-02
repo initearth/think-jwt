@@ -57,15 +57,19 @@ final readonly class TokenManager implements TokenManagerContract
         if ($this->store->isSessionRevoked($claims->sessionId)) {
             throw JwtException::of(JwtErrorCode::SessionRevoked);
         }
-        if ($this->store->isRefreshRevoked($claims->jwtId)) {
-            $this->store->revokeSession($claims->sessionId, max(0, $claims->absoluteExpiresAt - $now));
-            throw JwtException::of(JwtErrorCode::RefreshTokenReused);
-        }
         if ($claims->absoluteExpiresAt <= $now) {
             throw JwtException::of(JwtErrorCode::SessionRevoked);
         }
 
-        $this->store->revokeRefresh($claims->jwtId, max(0, $claims->expiration - $now));
+        // Keep the replay marker for as long as JWT::$leeway can still accept this token.
+        $replayTtl = max(
+            0,
+            min($claims->absoluteExpiresAt, $claims->expiration + $this->config->leeway) - $now,
+        );
+        if (!$this->store->tryRevokeRefresh($claims->jwtId, $replayTtl)) {
+            $this->store->revokeSession($claims->sessionId, max(0, $claims->absoluteExpiresAt - $now));
+            throw JwtException::of(JwtErrorCode::RefreshTokenReused);
+        }
 
         return $this->issuePair(
             $claims->subject,

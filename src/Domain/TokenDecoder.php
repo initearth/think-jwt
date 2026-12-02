@@ -67,7 +67,7 @@ final readonly class TokenDecoder
         try {
             JWT::$leeway = $this->config->leeway;
             JWT::$timestamp = $this->clock->now();
-            $payload = JWT::decode($token, new Key($key->secret, $key->algorithm->value));
+            $payload = JWT::decode($token, new Key($key->verificationKey, $key->algorithm->value));
         } catch (SignatureInvalidException $e) {
             throw JwtException::of(JwtErrorCode::SignatureInvalid, $e);
         } catch (ExpiredException $e) {

@@ -12,6 +12,7 @@ final readonly class SigningKey
         public string $id,
         public Algorithm $algorithm,
         public string $secret,
+        public string $verificationKey,
     ) {
     }
 }

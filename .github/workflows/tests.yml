@@ -10,25 +10,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        php: ['8.4']
+        php: ['8.4', '8.5']
 
     steps:
       - name: Checkout think-jwt
         uses: actions/checkout@v4
         with:
           path: think-jwt
-
-      - name: Checkout think-response
-        uses: actions/checkout@v4
-        with:
-          repository: initearth/think-response
-          path: think-response
-
-      - name: Checkout think-enum
-        uses: actions/checkout@v4
-        with:
-          repository: initearth/think-enum
-          path: think-enum
 
       - name: Setup PHP
         uses: shivammathur/setup-php@v2
@@ -43,6 +31,33 @@ jobs:
       - name: Install dependencies
         working-directory: think-jwt
         run: composer install --prefer-dist --no-interaction --no-progress
+
+      - name: Run tests
+        working-directory: think-jwt
+        run: composer test
+
+      - name: Run static analysis
+        working-directory: think-jwt
+        run: composer analyse
+
+  lowest:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout think-jwt
+        uses: actions/checkout@v4
+        with:
+          path: think-jwt
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          coverage: none
+
+      - name: Install lowest dependencies
+        working-directory: think-jwt
+        run: composer update --prefer-lowest --prefer-stable --no-interaction --no-progress
 
       - name: Run tests
         working-directory: think-jwt

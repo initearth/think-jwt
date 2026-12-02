@@ -6,7 +6,7 @@ namespace Initearth\ThinkJwt\Enums;
 
 use Initearth\ThinkEnum\Support\Contracts\EnhancedEnum;
 use Initearth\ThinkEnum\Support\Contracts\TranslationProvider;
-use Initearth\ThinkEnum\Support\I18n\ThinkLangProvider;
+use Initearth\ThinkEnum\Support\I18n\TranslationProviderRegistry;
 use Initearth\ThinkEnum\Support\Key\EnumTranslationKey;
 use Initearth\ThinkEnum\Support\Traits\EnumEnhance;
 use Initearth\ThinkResponse\Contracts\DescribedEnum;
@@ -71,19 +71,37 @@ enum JwtErrorCode: int implements ResponseCode, EnhancedEnum, DescribedEnum
 
     protected function translationProvider(): TranslationProvider
     {
-        return new class implements TranslationProvider {
+        $delegate = TranslationProviderRegistry::get();
+
+        return new class($delegate) implements TranslationProvider {
+            public function __construct(private readonly TranslationProvider $delegate)
+            {
+            }
+
             public function translate(string $key): ?string
             {
-                $translated = (new ThinkLangProvider())->translate($key);
+                $translated = $this->delegate->translate($key);
                 if ($translated !== null) {
                     return $translated;
                 }
 
+                $needle = '.' . JwtErrorCode::class . '.';
+                $position = strpos($key, $needle);
+                if ($position === false) {
+                    return null;
+                }
+
+                $group = substr($key, 0, $position);
+                if ($group !== JwtErrorCode::DEFAULT_LOCALIZATION_GROUP) {
+                    return null;
+                }
+
                 foreach (JwtErrorCode::cases() as $case) {
-                    $suffix = '.' . JwtErrorCode::class . '.' . EnumTranslationKey::valueKey($case->value);
-                    if (str_contains($key, $suffix)) {
-                        return JwtErrorCode::messages()[$case->value] ?? null;
+                    if (EnumTranslationKey::forCase($case, $group) !== $key) {
+                        continue;
                     }
+
+                    return JwtErrorCode::messages()[$case->value] ?? null;
                 }
 
                 return null;
@@ -91,7 +109,7 @@ enum JwtErrorCode: int implements ResponseCode, EnhancedEnum, DescribedEnum
 
             public function cacheKey(): string
             {
-                return 'jwt-builtin|' . (new ThinkLangProvider())->cacheKey();
+                return 'jwt-builtin|' . $this->delegate->cacheKey();
             }
         };
     }

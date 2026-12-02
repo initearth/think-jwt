@@ -41,10 +41,15 @@ final readonly class JwtService
 
         $tokens = $this->tokens;
 
-        return $this->run(static fn (): Result => Result::success(
-            JwtErrorCode::Success,
-            $tokens->verify($token)->data,
-        ));
+        return $this->run(static function () use ($tokens, $token): Result {
+            $auth = $tokens->verify($token);
+
+            return Result::success(
+                JwtErrorCode::Success,
+                $auth->data,
+                claims: $auth->claims,
+            );
+        });
     }
 
     public function refresh(?string $token = null): Result
@@ -84,9 +89,9 @@ final readonly class JwtService
         try {
             return $operation();
         } catch (JwtException $e) {
-            return Result::failure($e->errorCode);
-        } catch (Throwable) {
-            return Result::failure(JwtErrorCode::UnexpectedError);
+            return Result::failure($e->errorCode, context: $e->getPrevious() ?? $e);
+        } catch (Throwable $e) {
+            return Result::failure(JwtErrorCode::UnexpectedError, context: $e);
         }
     }
 }

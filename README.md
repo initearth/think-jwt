@@ -27,13 +27,14 @@
 composer require initearth/think-jwt
 ```
 
-包服务由 `extra.think.services` 自动注册。配置发布：
+包服务声明在 `extra.think.services`。升级后先刷新服务发现，再发布配置：
 
 ```bash
+php think service:discover
 php think vendor:publish
 ```
 
-请在 `.env` 中设置 `JWT_SECRET`，至少 32 字节。
+配置校验会在 JWT 服务首次被解析时执行，因此可以先用 `vendor:publish` 发布配置。首次使用前请在 `.env` 中设置 `JWT_SECRET`，至少 32 字节。
 
 ## 配置
 
@@ -47,7 +48,11 @@ return [
             'secret'    => env('JWT_SECRET', ''),
         ],
         // 轮换时添加新密钥，并把 active_key_id 指向它
-        // 'next' => ['algorithm' => 'RS256', 'secret' => env('JWT_NEXT_PUBLIC_KEY', '')],
+        // 'next' => [
+        //     'algorithm'    => 'RS256',
+        //     'secret'       => env('JWT_NEXT_PRIVATE_KEY', ''),
+        //     'public_key'   => env('JWT_NEXT_PUBLIC_KEY', ''),
+        // ],
     ],
 
     'access_ttl'           => 15 * 60,
@@ -64,14 +69,19 @@ return [
 
 - `refresh_ttl > access_ttl`
 - `absolute_session_ttl >= refresh_ttl`
-- HS256 密钥至少 32 字节
+- HS256 密钥至少 32 字节，签名与验签使用同一密钥
+- RS256 的 `secret` 必须是至少 2048 位的 PEM 私钥，`public_key` 必须是对应 PEM 公钥
+- EdDSA 需要 `ext-sodium`，`secret` 为 64 字节私钥，`public_key` 为 32 字节公钥（均使用 base64url 字符串）
 - `active_key_id` 必须存在于 `keys`
+- 生产环境建议使用 Redis/Memcached 等支持原子占位的缓存驱动；不支持原子占位的驱动只能提供尽力而为的单进程防重放，不能保证多进程并发下的刷新令牌轮换安全
 
 ## 使用
 
 所有应用方法返回 `Initearth\ThinkJwt\Contracts\Result`，不再返回数组、不再抛出给控制器处理。
 
-`Result` 只携带业务码、可选自定义消息、数据和错误；默认消息由响应层根据业务码解析。`ResultRenderer` 由容器注入 `think-response` 的 `Formatter`。
+`Result` 携带业务码、可选自定义消息、数据、错误和内部上下文。默认消息由响应层根据业务码解析。`ResultRenderer` 由容器注入 `think-response` 的 `Formatter`。
+
+`verify()` 成功后，`Result::$claims` 提供 `jti / sid / sub / iat / nbf / exp / abs / iss / aud`；中间件会把它写入 `$request->jwtClaims`。`$result->context` 只用于日志或调试，不参与响应渲染。
 
 ```php
 use Initearth\ThinkJwt\Adapter\Think\Facade\Jwt;
@@ -145,7 +155,11 @@ return [
 | `401012` | 会话已失效 |
 | `401013` | 刷新令牌被复用 |
 | `401014` / `401015` | issuer / audience 不匹配 |
-| `500100` ~ `500104` | 签发、密钥、配置、存储、未知异常 |
+| `500100` | 令牌签发失败 |
+| `500101` | JWT 密钥配置无效 |
+| `500102` | JWT 服务端配置异常 |
+| `500103` | 认证处理异常 |
+| `500104` | 令牌存储异常 |
 
 消息文案内置于 `JwtErrorCode::messages()`，并遵循 `think-enum` 的 `enums` 语言包键约定。应用可在语言包中覆盖：
 
@@ -165,7 +179,7 @@ return [
 - 自动注册：服务启动时把 `JwtErrorCode::class` 追加到 `response.enum`，无需应用手工登记；已有枚举配置会被保留。
 - 响应渲染：`ResultRenderer` 直接调用 `Formatter::format()` / `success()` / `fail()`，字段别名、`error_code`、`strict_code` 与数据归一化规则均由 `think-response` 控制。
 - 异常渲染：`ResponsiveJwtException` 在未显式传消息时返回 `null`，让 `think-response` 异常处理器按业务码解析消息；`401xxx` / `500xxx` 均通过其码值校验。
-- 消息优先级：显式消息 → `enums` 语言包 → `JwtErrorCode` 内置文案 → `think-response` 默认消息。
+- 消息优先级：显式消息 → `enums` 语言包 → `response.messages` → `JwtErrorCode` 内置文案 → `think-response` 默认消息。
 
 ## 架构
 
@@ -187,7 +201,7 @@ composer test
 composer analyse
 ```
 
-测试覆盖：配置校验、签发/验签、类型隔离、刷新轮换与复用检测、注销、篡改签名、`alg`/`kid` 攻击、过期、issuer/audience、缓存 TTL、Result 渲染契约、Bearer 提取与中间件。
+测试覆盖：配置校验、签发/验签、类型隔离、刷新轮换与并发复用检测、注销、篡改签名、`alg`/`kid` 攻击、过期、issuer/audience、缓存 TTL、Result 渲染契约、Bearer 提取、中间件、翻译 provider 与状态映射。
 
 ## 示例
 

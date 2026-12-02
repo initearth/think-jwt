@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Initearth\ThinkJwt\Adapter\Think;
 
+use Initearth\ThinkJwt\Adapter\Think\Middleware\Authenticate;
 use Initearth\ThinkJwt\Adapter\ThinkResponse\ResultRenderer;
 use Initearth\ThinkJwt\Application\JwtService;
 use Initearth\ThinkJwt\Config\JwtConfig;
@@ -32,15 +33,17 @@ final class Service extends ThinkService
 {
     public function register(): void
     {
-        $config = $this->app->make('config');
-        if (!$config instanceof Config) {
-            throw new RuntimeException('ThinkPHP config service is unavailable.');
-        }
+        $this->app->bind(JwtConfig::class, static function (App $app): JwtConfig {
+            $config = $app->make('config');
+            if (!$config instanceof Config) {
+                throw new RuntimeException('ThinkPHP config service is unavailable.');
+            }
 
-        /** @var array<string, mixed> $rawConfig */
-        $rawConfig = (array) $config->get('jwt', []);
-        $jwtConfig = JwtConfig::fromArray($rawConfig);
-        $this->app->instance(JwtConfig::class, $jwtConfig);
+            /** @var array<string, mixed> $rawConfig */
+            $rawConfig = (array) $config->get('jwt', []);
+
+            return JwtConfig::fromArray($rawConfig);
+        });
 
         $this->app->bind(Clock::class, SystemClock::class);
         $this->app->bind(IdGenerator::class, RandomIdGenerator::class);
@@ -50,6 +53,15 @@ final class Service extends ThinkService
         $this->app->bind(TokenManager::class, \Initearth\ThinkJwt\Domain\TokenManager::class);
         $this->app->bind(TokenExtractor::class, static fn (App $app): TokenExtractor => self::tokenExtractor($app));
         $this->app->bind(JwtService::class, JwtService::class);
+        $this->app->bind(Authenticate::class, static function (App $app): Authenticate {
+            $service = $app->make(JwtService::class);
+            $extractor = $app->make(TokenExtractor::class);
+            if (!$service instanceof JwtService || !$extractor instanceof TokenExtractor) {
+                throw new RuntimeException('Unable to resolve JWT middleware dependencies.');
+            }
+
+            return new Authenticate($service, $extractor);
+        });
         $this->app->bind(ResultRenderer::class, ResultRenderer::class);
     }
 

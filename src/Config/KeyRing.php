@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Initearth\ThinkJwt\Config;
 
-use Initearth\ThinkJwt\Enums\Algorithm;
 use Initearth\ThinkJwt\Enums\JwtErrorCode;
 use Initearth\ThinkJwt\Exception\JwtException;
 
@@ -35,13 +34,5 @@ final readonly class KeyRing
     public function find(string $id): ?SigningKey
     {
         return $this->keys[$id] ?? null;
-    }
-
-    /**
-     * @return array<string, Algorithm>
-     */
-    public function algorithms(): array
-    {
-        return array_map(static fn (SigningKey $key): Algorithm => $key->algorithm, $this->keys);
     }
 }

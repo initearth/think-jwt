@@ -32,14 +32,15 @@ final class InMemoryTokenStore implements TokenStore
         $this->mark($this->access, $jti, $ttl);
     }
 
-    public function isRefreshRevoked(string $jti): bool
+    public function tryRevokeRefresh(string $jti, int $ttl): bool
     {
-        return $this->isActive($this->refresh, $jti);
-    }
+        if ($ttl <= 0 || $this->isActive($this->refresh, $jti)) {
+            return false;
+        }
 
-    public function revokeRefresh(string $jti, int $ttl): void
-    {
         $this->mark($this->refresh, $jti, $ttl);
+
+        return true;
     }
 
     public function isSessionRevoked(string $sessionId): bool

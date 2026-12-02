@@ -7,6 +7,7 @@ namespace Initearth\ThinkJwt\Config;
 use Initearth\ThinkJwt\Enums\Algorithm;
 use Initearth\ThinkJwt\Enums\JwtErrorCode;
 use Initearth\ThinkJwt\Exception\JwtException;
+use OpenSSLAsymmetricKey;
 use Throwable;
 
 final readonly class JwtConfig
@@ -54,11 +55,14 @@ final readonly class JwtConfig
                 if ($algorithm === null || $secret === '') {
                     throw JwtException::of(JwtErrorCode::KeyInvalid);
                 }
-                if ($algorithm->requiresSymmetricSecret() && strlen($secret) < 32) {
-                    throw JwtException::of(JwtErrorCode::KeyInvalid);
-                }
 
-                $keys[$id] = new SigningKey($id, $algorithm, $secret);
+                $verificationKey = $algorithm->requiresSymmetricSecret()
+                    ? $secret
+                    : self::stringValue($rawKey['public_key'] ?? '');
+
+                self::validateKey($algorithm, $secret, $verificationKey);
+
+                $keys[$id] = new SigningKey($id, $algorithm, $secret, $verificationKey);
             }
 
             return new self(
@@ -75,6 +79,53 @@ final readonly class JwtConfig
         } catch (Throwable $e) {
             throw JwtException::of(JwtErrorCode::ConfigInvalid, $e);
         }
+    }
+
+    private static function validateKey(Algorithm $algorithm, string $secret, string $verificationKey): void
+    {
+        if ($algorithm->requiresSymmetricSecret()) {
+            if (strlen($secret) < 32) {
+                throw JwtException::of(JwtErrorCode::KeyInvalid);
+            }
+
+            return;
+        }
+
+        if ($secret === '' || $verificationKey === '') {
+            throw JwtException::of(JwtErrorCode::KeyInvalid);
+        }
+
+        if ($algorithm === Algorithm::EdDSA) {
+            if (!extension_loaded('sodium')) {
+                throw JwtException::of(JwtErrorCode::KeyInvalid);
+            }
+            if (strlen(self::decodeKeyMaterial($secret)) !== 64
+                || strlen(self::decodeKeyMaterial($verificationKey)) !== 32) {
+                throw JwtException::of(JwtErrorCode::KeyInvalid);
+            }
+
+            return;
+        }
+
+        $private = openssl_pkey_get_private($secret);
+        $public = openssl_pkey_get_public($verificationKey);
+        if (!$private instanceof OpenSSLAsymmetricKey || !$public instanceof OpenSSLAsymmetricKey) {
+            throw JwtException::of(JwtErrorCode::KeyInvalid);
+        }
+
+        $details = openssl_pkey_get_details($private);
+        if ($details === false || ($details['bits'] ?? 0) < 2048) {
+            throw JwtException::of(JwtErrorCode::KeyInvalid);
+        }
+    }
+
+    private static function decodeKeyMaterial(string $key): string
+    {
+        $lines = array_filter(explode("\n", $key));
+        $encoded = (string) end($lines);
+        $decoded = base64_decode(strtr($encoded, '-_', '+/'), true);
+
+        return $decoded === false ? '' : $decoded;
     }
 
     private static function stringValue(mixed $value): string
