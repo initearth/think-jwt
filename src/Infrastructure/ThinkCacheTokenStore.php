@@ -8,12 +8,14 @@ use Initearth\ThinkJwt\Contracts\TokenStore;
 use Initearth\ThinkJwt\Enums\JwtErrorCode;
 use Initearth\ThinkJwt\Exception\JwtException;
 use ReflectionMethod;
+use RuntimeException;
 use think\Cache;
 use Throwable;
 
 final readonly class ThinkCacheTokenStore implements TokenStore
 {
     private const string PREFIX = 'jwt:';
+    private const int MEMCACHE_MAX_TTL = 2592000;
 
     public function __construct(private readonly bool $requireAtomicClaim = false)
     {
@@ -84,23 +86,29 @@ final readonly class ThinkCacheTokenStore implements TokenStore
         if (method_exists($handler, 'add')) {
             $parameters = (new ReflectionMethod($handler, 'add'))->getNumberOfParameters();
             $acquired = $parameters >= 4
-                ? $handler->add($cacheKey, true, 0, $ttl)
+                ? $handler->add($cacheKey, true, 0, $this->memcacheExpiry($ttl))
                 : $handler->add($cacheKey, true, $ttl);
 
             return (bool) $acquired;
         }
 
         if (method_exists($handler, 'set')) {
+            if (method_exists($handler, 'createCommand')) {
+                $result = $handler->set($cacheKey, true, 'NX', 'EX', $ttl);
+
+                return $this->isClaimAccepted($result);
+            }
+
             $result = $handler->set($cacheKey, true, ['NX', 'EX' => $ttl]);
 
-            return $result === true || $result === 'OK';
+            return $this->isClaimAccepted($result);
         }
 
         $setter = [$handler, 'set'];
         if (is_callable($setter)) {
             $result = call_user_func($setter, $cacheKey, true, ['NX', 'EX' => $ttl]);
 
-            return $result === true || $result === 'OK';
+            return $this->isClaimAccepted($result);
         }
 
         if (method_exists($handler, 'setnx') && method_exists($handler, 'expire')) {
@@ -108,19 +116,45 @@ final readonly class ThinkCacheTokenStore implements TokenStore
                 return false;
             }
             if (!$handler->expire($cacheKey, $ttl)) {
+                $cleanupFailed = false;
                 if (method_exists($handler, 'del')) {
-                    $handler->del($cacheKey);
+                    $cleanupFailed = !$handler->del($cacheKey);
                 } elseif (method_exists($handler, 'delete')) {
-                    $handler->delete($cacheKey);
+                    $cleanupFailed = !$handler->delete($cacheKey);
+                }
+                if ($cleanupFailed) {
+                    throw JwtException::of(
+                        JwtErrorCode::CacheError,
+                        new RuntimeException('Unable to remove cache claim after expire failure.'),
+                    );
                 }
 
-                throw new JwtException(JwtErrorCode::CacheError);
+                throw JwtException::of(
+                    JwtErrorCode::CacheError,
+                    new RuntimeException('Unable to set cache claim expiry.'),
+                );
             }
 
             return true;
         }
 
         return null;
+    }
+
+    private function memcacheExpiry(int $ttl): int
+    {
+        return $ttl > self::MEMCACHE_MAX_TTL ? time() + $ttl : $ttl;
+    }
+
+    private function isClaimAccepted(mixed $result): bool
+    {
+        if ($result === true || $result === 'OK') {
+            return true;
+        }
+
+        return is_object($result)
+            && method_exists($result, '__toString')
+            && (string) $result === 'OK';
     }
 
     private function key(string $type, string $id): string

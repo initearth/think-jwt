@@ -37,6 +37,8 @@ enum JwtErrorCode: int implements ResponseCode, EnhancedEnum, DescribedEnum
     case RefreshTokenReused   = 401013;
     case IssuerInvalid        = 401014;
     case AudienceInvalid      = 401015;
+    case RefreshDisabled      = 401016;
+    case TokenModeInvalid     = 401017;
 
     case EncryptError         = 500100;
     case KeyInvalid           = 500101;
@@ -140,6 +142,8 @@ enum JwtErrorCode: int implements ResponseCode, EnhancedEnum, DescribedEnum
             self::RefreshTokenReused->value    => '刷新令牌已被使用',
             self::IssuerInvalid->value         => '令牌签发者不被接受',
             self::AudienceInvalid->value       => '令牌受众不被接受',
+            self::RefreshDisabled->value       => '当前令牌模式不支持刷新',
+            self::TokenModeInvalid->value      => '令牌模式不匹配',
             self::EncryptError->value          => '令牌签发失败',
             self::KeyInvalid->value            => 'JWT 密钥配置无效',
             self::ConfigInvalid->value         => 'JWT 服务端配置异常',

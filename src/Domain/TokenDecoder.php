@@ -13,6 +13,7 @@ use Firebase\JWT\SignatureInvalidException;
 use Initearth\ThinkJwt\Config\JwtConfig;
 use Initearth\ThinkJwt\Contracts\Clock;
 use Initearth\ThinkJwt\Enums\JwtErrorCode;
+use Initearth\ThinkJwt\Enums\TokenMode;
 use Initearth\ThinkJwt\Enums\TokenType;
 use Initearth\ThinkJwt\Exception\JwtException;
 use Initearth\ThinkJwt\ValueObject\Claims;
@@ -52,6 +53,16 @@ final readonly class TokenDecoder
 
     public function decode(string $token, TokenType $expectedType): Claims
     {
+        return $this->decodeInternal($token, $expectedType, false);
+    }
+
+    public function decodeForRevocation(string $token, TokenType $expectedType): Claims
+    {
+        return $this->decodeInternal($token, $expectedType, true);
+    }
+
+    private function decodeInternal(string $token, TokenType $expectedType, bool $skipExpiration): Claims
+    {
         $header = $this->headers->inspect($token);
         $key = $this->config->keys->find($header->keyId);
         if ($key === null) {
@@ -63,11 +74,21 @@ final readonly class TokenDecoder
 
         $previousLeeway = JWT::$leeway;
         $previousTimestamp = JWT::$timestamp;
+        $payload = null;
 
         try {
             JWT::$leeway = $this->config->leeway;
             JWT::$timestamp = $this->clock->now();
-            $payload = JWT::decode($token, new Key($key->verificationKey, $key->algorithm->value));
+
+            try {
+                $payload = JWT::decode($token, new Key($key->verificationKey, $key->algorithm->value));
+            } catch (ExpiredException $e) {
+                if (!$skipExpiration) {
+                    throw $e;
+                }
+
+                $payload = $e->getPayload();
+            }
         } catch (SignatureInvalidException $e) {
             throw JwtException::of(JwtErrorCode::SignatureInvalid, $e);
         } catch (ExpiredException $e) {
@@ -86,10 +107,21 @@ final readonly class TokenDecoder
         }
 
         $claims = Claims::fromPayload($payload, $this->config);
+        $this->assertMode($claims);
         if ($claims->type !== $expectedType) {
             throw JwtException::of(JwtErrorCode::TokenTypeInvalid);
         }
 
         return $claims;
+    }
+
+    private function assertMode(Claims $claims): void
+    {
+        if ($claims->mode !== $this->config->mode) {
+            throw JwtException::of(JwtErrorCode::TokenModeInvalid);
+        }
+        if ($this->config->mode === TokenMode::AccessOnly && $claims->type === TokenType::Refresh) {
+            throw JwtException::of(JwtErrorCode::RefreshDisabled);
+        }
     }
 }

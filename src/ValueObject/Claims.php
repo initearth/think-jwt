@@ -6,6 +6,7 @@ namespace Initearth\ThinkJwt\ValueObject;
 
 use Initearth\ThinkJwt\Config\JwtConfig;
 use Initearth\ThinkJwt\Enums\JwtErrorCode;
+use Initearth\ThinkJwt\Enums\TokenMode;
 use Initearth\ThinkJwt\Enums\TokenType;
 use Initearth\ThinkJwt\Exception\JwtException;
 
@@ -17,6 +18,7 @@ final readonly class Claims
     public function __construct(
         public string $subject,
         public TokenType $type,
+        public TokenMode $mode,
         public string $jwtId,
         public string $sessionId,
         public int $issuedAt,
@@ -36,6 +38,7 @@ final readonly class Claims
     {
         return [
             'typ' => $this->type->value,
+            'mode' => $this->mode->value,
             'jti' => $this->jwtId,
             'sid' => $this->sessionId,
             'sub' => $this->subject,
@@ -57,13 +60,14 @@ final readonly class Claims
         }
 
         $type = TokenType::tryFrom(self::stringValue($values['typ'] ?? null));
+        $mode = TokenMode::tryFrom(self::stringValue($values['mode'] ?? null));
         $subject = self::stringValue($values['sub'] ?? null);
         $jwtId = self::stringValue($values['jti'] ?? null);
         $sessionId = self::stringValue($values['sid'] ?? null);
         $issuer = self::stringValue($values['iss'] ?? null);
         $audience = self::stringValue($values['aud'] ?? null);
 
-        if ($type === null || $subject === '' || strlen($subject) > 256
+        if ($type === null || $mode === null || $subject === '' || strlen($subject) > 256
             || self::isInvalidId($jwtId) || self::isInvalidId($sessionId)) {
             throw JwtException::of(JwtErrorCode::PayloadInvalid);
         }
@@ -99,6 +103,7 @@ final readonly class Claims
         return new self(
             $subject,
             $type,
+            $mode,
             $jwtId,
             $sessionId,
             $issuedAt,

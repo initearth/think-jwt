@@ -6,6 +6,7 @@ namespace Initearth\ThinkJwt\Config;
 
 use Initearth\ThinkJwt\Enums\Algorithm;
 use Initearth\ThinkJwt\Enums\JwtErrorCode;
+use Initearth\ThinkJwt\Enums\TokenMode;
 use Initearth\ThinkJwt\Exception\JwtException;
 use OpenSSLAsymmetricKey;
 use Throwable;
@@ -20,14 +21,20 @@ final readonly class JwtConfig
         public int $leeway,
         public string $issuer,
         public string $audience,
+        public TokenMode $mode,
+        public bool $requireAtomicTokenStore,
     ) {
         if ($accessTtl <= 0 || $refreshTtl <= 0 || $absoluteSessionTtl <= 0 || $leeway < 0) {
             throw JwtException::of(JwtErrorCode::ConfigInvalid);
         }
-        if ($refreshTtl <= $accessTtl || $absoluteSessionTtl < $refreshTtl) {
+        if ($issuer === '' || $audience === '') {
             throw JwtException::of(JwtErrorCode::ConfigInvalid);
         }
-        if ($issuer === '' || $audience === '') {
+        if ($mode === TokenMode::AccessOnly && $absoluteSessionTtl < $accessTtl) {
+            throw JwtException::of(JwtErrorCode::ConfigInvalid);
+        }
+        if ($mode === TokenMode::AccessRefresh
+            && ($refreshTtl <= $accessTtl || $absoluteSessionTtl < $refreshTtl)) {
             throw JwtException::of(JwtErrorCode::ConfigInvalid);
         }
     }
@@ -43,6 +50,12 @@ final readonly class JwtConfig
             if (!is_array($rawKeys) || $rawKeys === []) {
                 throw JwtException::of(JwtErrorCode::KeyInvalid);
             }
+
+            $mode = TokenMode::tryFrom(self::stringValue($config['token_mode'] ?? TokenMode::AccessOnly->value));
+            if ($mode === null) {
+                throw JwtException::of(JwtErrorCode::ConfigInvalid);
+            }
+            $requireAtomicTokenStore = self::boolValue($config['require_atomic_token_store'] ?? true);
 
             $keys = [];
             foreach ($rawKeys as $id => $rawKey) {
@@ -73,6 +86,8 @@ final readonly class JwtConfig
                 self::nonNegativeInt($config['leeway'] ?? 0),
                 self::stringValue($config['issuer'] ?? ''),
                 self::stringValue($config['audience'] ?? ''),
+                $mode,
+                $requireAtomicTokenStore,
             );
         } catch (JwtException $e) {
             throw $e;
@@ -139,6 +154,16 @@ final readonly class JwtConfig
         $decoded = base64_decode(strtr($encoded, '-_', '+/'), true);
 
         return $decoded === false ? '' : $decoded;
+    }
+
+    private static function boolValue(mixed $value): bool
+    {
+        $parsed = filter_var($value, FILTER_VALIDATE_BOOL, FILTER_NULL_ON_FAILURE);
+        if ($parsed === null) {
+            throw JwtException::of(JwtErrorCode::ConfigInvalid);
+        }
+
+        return $parsed;
     }
 
     private static function stringValue(mixed $value): string

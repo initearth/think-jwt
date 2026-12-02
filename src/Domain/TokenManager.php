@@ -10,6 +10,7 @@ use Initearth\ThinkJwt\Contracts\IdGenerator;
 use Initearth\ThinkJwt\Contracts\TokenManager as TokenManagerContract;
 use Initearth\ThinkJwt\Contracts\TokenStore;
 use Initearth\ThinkJwt\Enums\JwtErrorCode;
+use Initearth\ThinkJwt\Enums\TokenMode;
 use Initearth\ThinkJwt\Enums\TokenType;
 use Initearth\ThinkJwt\Exception\JwtException;
 use Initearth\ThinkJwt\ValueObject\AuthContext;
@@ -32,6 +33,10 @@ final readonly class TokenManager implements TokenManagerContract
      */
     public function issue(string $subject, array $data = []): TokenPair
     {
+        if ($this->config->mode === TokenMode::AccessOnly) {
+            return $this->issueAccessOnly($subject, $data);
+        }
+
         return $this->issuePair($subject, $data);
     }
 
@@ -51,6 +56,10 @@ final readonly class TokenManager implements TokenManagerContract
 
     public function refresh(string $token): TokenPair
     {
+        if ($this->config->mode !== TokenMode::AccessRefresh) {
+            throw JwtException::of(JwtErrorCode::RefreshDisabled);
+        }
+
         $claims = $this->decoder->decode($token, TokenType::Refresh);
         $now = $this->clock->now();
 
@@ -74,7 +83,6 @@ final readonly class TokenManager implements TokenManagerContract
             min($claims->absoluteExpiresAt, $claims->expiration + $this->config->leeway) - $now,
         );
         if (!$this->store->tryRevokeRefresh($claims->jwtId, $replayTtl)) {
-            $this->store->revokeSession($claims->sessionId, max(0, $claims->absoluteExpiresAt - $now));
             throw JwtException::of(JwtErrorCode::RefreshTokenReused);
         }
 
@@ -83,22 +91,66 @@ final readonly class TokenManager implements TokenManagerContract
 
     public function revoke(string $token): void
     {
+        $claims = $this->decodeForRevocation($token);
+        $now = $this->clock->now();
+
+        $this->store->revokeAccess($claims->jwtId, max(0, $claims->expiration - $now));
+        $this->store->revokeSession($claims->sessionId, max(0, $claims->absoluteExpiresAt - $now));
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     */
+    private function issueAccessOnly(string $subject, array $data): TokenPair
+    {
+        $now = $this->clock->now();
+        $sessionId = $this->ids->generate();
+        $absoluteExpiresAt = $now + $this->config->absoluteSessionTtl;
+        $this->assertIssueInput($subject, $absoluteExpiresAt, $now);
+
+        $access = new Claims(
+            $subject,
+            TokenType::Access,
+            TokenMode::AccessOnly,
+            $this->ids->generate(),
+            $sessionId,
+            $now,
+            $now,
+            min($now + $this->config->accessTtl, $absoluteExpiresAt),
+            $absoluteExpiresAt,
+            $this->config->issuer,
+            $this->config->audience,
+            $data,
+        );
+
+        return new TokenPair(
+            $this->decoder->encode($access),
+            null,
+            $sessionId,
+            $subject,
+            $absoluteExpiresAt,
+        );
+    }
+
+    private function decodeForRevocation(string $token): Claims
+    {
         try {
-            $claims = $this->decoder->decode($token, TokenType::Access);
+            return $this->decoder->decodeForRevocation($token, TokenType::Access);
         } catch (JwtException $e) {
-            if ($e->errorCode !== JwtErrorCode::TokenTypeInvalid) {
+            if ($e->errorCode !== JwtErrorCode::TokenTypeInvalid
+                || $this->config->mode !== TokenMode::AccessRefresh) {
                 throw $e;
             }
 
-            $claims = $this->decoder->decode($token, TokenType::Refresh);
+            return $this->decoder->decodeForRevocation($token, TokenType::Refresh);
         }
+    }
 
-        $now = $this->clock->now();
-
-        if ($claims->type === TokenType::Access) {
-            $this->store->revokeAccess($claims->jwtId, max(0, $claims->expiration - $now));
+    private function assertIssueInput(string $subject, int $absoluteExpiresAt, int $now): void
+    {
+        if ($subject === '' || $absoluteExpiresAt <= $now) {
+            throw JwtException::of(JwtErrorCode::PayloadInvalid);
         }
-        $this->store->revokeSession($claims->sessionId, max(0, $claims->absoluteExpiresAt - $now));
     }
 
     /**
@@ -113,14 +165,12 @@ final readonly class TokenManager implements TokenManagerContract
         $now = $this->clock->now();
         $sessionId ??= $this->ids->generate();
         $absoluteExpiresAt ??= $now + $this->config->absoluteSessionTtl;
-
-        if ($subject === '' || $absoluteExpiresAt <= $now) {
-            throw JwtException::of(JwtErrorCode::PayloadInvalid);
-        }
+        $this->assertIssueInput($subject, $absoluteExpiresAt, $now);
 
         $access = new Claims(
             $subject,
             TokenType::Access,
+            TokenMode::AccessRefresh,
             $this->ids->generate(),
             $sessionId,
             $now,
@@ -134,6 +184,7 @@ final readonly class TokenManager implements TokenManagerContract
         $refresh = new Claims(
             $subject,
             TokenType::Refresh,
+            TokenMode::AccessRefresh,
             $this->ids->generate(),
             $sessionId,
             $now,

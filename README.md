@@ -7,9 +7,11 @@
 - 核心认证逻辑只返回强类型 `Result` / `AuthContext`，认证流程不感知 HTTP 响应细节。
 - 业务码枚举 `JwtErrorCode` 同时是 `think-enum` 增强枚举与 `think-response` 描述枚举，消息由统一契约提供。
 - 响应由 `think-response` 的 `Formatter` 渲染；字段别名、`error_code` 策略与消息解析链全部生效。
-- 认证模型采用 **短 Access Token + 独立 Refresh Token + 轮换检测**。
+- 默认认证模型为 **单 Token 模式**：`access_only` 只签发 Access Token，并通过 `jti` denylist 支持 logout。
+- 可选的 `access_refresh` 模式采用 **短 Access Token + 独立 Refresh Token + 轮换检测**。
+- 不做历史兼容：旧版本 token 一律无效，升级后客户端必须重新登录。
 - 密钥环支持多密钥与平滑轮换，显式校验 `alg` / `kid`，不依赖异常消息文本。
-- Claims 使用 `jti / sid / sub / iat / nbf / exp / abs / iss / aud` 标准声明。
+- Claims 使用 `typ / mode / jti / sid / sub / iat / nbf / exp / abs / iss / aud / data` 声明。
 
 ## 环境要求
 
@@ -40,6 +42,9 @@ php think vendor:publish
 
 ```php
 return [
+    // 默认单 Token 模式；显式改为 access_refresh 才启用双 Token 刷新流程。
+    'token_mode' => env('JWT_TOKEN_MODE', 'access_only'),
+
     'active_key_id' => env('JWT_ACTIVE_KEY_ID', 'main'),
 
     'keys' => [
@@ -55,13 +60,13 @@ return [
         // ],
     ],
 
-    'access_ttl'           => 15 * 60,
+    'access_ttl'           => 60 * 60,
     'refresh_ttl'          => 7 * 24 * 60 * 60,
     'absolute_session_ttl' => 30 * 24 * 60 * 60,
     'leeway'               => 30,
 
-    // 设为 true 时，非原子缓存驱动上的刷新会失败而不是降级为不安全模式。
-    'require_atomic_token_store' => env('JWT_REQUIRE_ATOMIC_TOKEN_STORE', '0'),
+    // 仅 access_refresh 模式生效；非原子缓存驱动上的刷新会直接失败。
+    'require_atomic_token_store' => env('JWT_REQUIRE_ATOMIC_TOKEN_STORE', '1'),
 
     'issuer'   => env('JWT_ISSUER', 'think-jwt'),
     'audience' => env('JWT_AUDIENCE', 'think-jwt-client'),
@@ -70,14 +75,15 @@ return [
 
 约束：
 
-- `refresh_ttl > access_ttl`
-- `absolute_session_ttl >= refresh_ttl`
+- `token_mode` 只能是 `access_only` 或 `access_refresh`，默认 `access_only`
+- `access_only` 要求 `absolute_session_ttl >= access_ttl`
+- `access_refresh` 要求 `refresh_ttl > access_ttl` 且 `absolute_session_ttl >= refresh_ttl`
 - HS256 密钥至少 32 字节，签名与验签使用同一密钥
 - RS256 的 `secret` 必须是至少 2048 位的 PEM 私钥，`public_key` 必须是对应 PEM 公钥
 - EdDSA 需要 `ext-sodium`，`secret` 为 64 字节私钥，`public_key` 为 32 字节公钥（均使用 base64url 字符串）
 - `active_key_id` 必须存在于 `keys`
-- 生产环境建议使用 Redis/Memcached 等支持原子占位的缓存驱动；不支持原子占位的驱动只能提供尽力而为的单进程防重放
-- 如需 fail-closed，请把 `require_atomic_token_store` 设为 `1`；此时非原子缓存驱动上的刷新会直接失败，而不是降级为不安全模式
+- 生产环境建议使用 Redis/Memcached 等支持原子占位的缓存驱动；`access_refresh` 模式下不支持原子占位的驱动会直接失败
+- `access_only` 的 logout 通过 `jti` denylist 实现；如需无状态模式，请在应用侧不要调用 `revoke()`
 
 ## 使用
 
@@ -85,21 +91,26 @@ return [
 
 `Result` 携带业务码、可选自定义消息、数据、错误和内部上下文。默认消息由响应层根据业务码解析。`ResultRenderer` 由容器注入 `think-response` 的 `Formatter`。
 
-`verify()` 成功后，`Result::$claims` 是 `Claims` 对象，公开属性为 `jwtId / sessionId / subject / issuedAt / notBefore / expiration / absoluteExpiresAt / issuer / audience`；JWT 声明短名 `jti / sid / sub / ...` 只在 `toPayload()` 返回值中出现。中间件会把 `Claims` 写入 `$request->jwtClaims`。`$result->context` 只用于日志或调试，不参与响应渲染，也不应被序列化进响应。
+`verify()` 成功后，`Result::$claims` 是 `Claims` 对象，公开属性为 `jwtId / sessionId / subject / issuedAt / notBefore / expiration / absoluteExpiresAt / issuer / audience / type / mode / data`；JWT 声明短名 `typ / mode / jti / sid / sub / ...` 只在 `toPayload()` 返回值中出现。中间件会把 `Claims` 写入 `$request->jwtClaims`。`$result->context` 只用于日志或调试，不参与响应渲染，也不应被序列化进响应。
 
 ```php
 use Initearth\ThinkJwt\Adapter\Think\Facade\Jwt;
 use Initearth\ThinkJwt\Adapter\ThinkResponse\ResultRenderer;
 
 $issued = Jwt::issue('user-1', ['user_id' => 12]);
-// $issued->data: access_token / refresh_token / session_id / subject / absolute_expires_at
+// access_only:$issued->data 为 access_token / session_id / subject / absolute_expires_at
+// access_refresh:$issued->data 额外包含 refresh_token
 
 $verified = Jwt::verify();          // 未传 token 时从 Authorization: Bearer 提取
-$refreshed = Jwt::refresh();        // 旧 refresh token 立即轮换失效
-$revoked = Jwt::revoke();           // 接受 access token 或 refresh token，撤销整个会话
+$revoked = Jwt::revoke();           // access_only 按 jti 注销；access_refresh 撤销整个会话
+
+// 仅 access_refresh 模式可用；access_only 下返回 401016 RefreshDisabled。
+$refreshed = Jwt::refresh();
 
 $response = app(ResultRenderer::class)->render($verified);
 ```
+
+升级说明：默认 `access_only` 后，旧版本签发的 token 因没有 `mode` 声明会被拒绝；依赖刷新流程的应用必须显式配置 `token_mode=access_refresh` 并重新登录。
 
 `ResultRenderer::toArray()` 可直接用于断言或自定义输出：
 
@@ -160,6 +171,8 @@ return [
 | `401012` | 会话已失效 |
 | `401013` | 刷新令牌已被使用 |
 | `401014` / `401015` | issuer / audience 不匹配 |
+| `401016` | 当前令牌模式不支持刷新 |
+| `401017` | 令牌模式不匹配 |
 | `500100` | 令牌签发失败 |
 | `500101` | JWT 密钥配置无效 |
 | `500102` | JWT 服务端配置异常 |
@@ -191,7 +204,7 @@ return [
 ```text
 src/Contracts        Clock、IdGenerator、Result、ResponseCode、TokenManager、TokenStore
 src/Config           JwtConfig、KeyRing、SigningKey（只读配置对象）
-src/Enums            Algorithm、TokenType、JwtErrorCode
+src/Enums            Algorithm、TokenMode、TokenType、JwtErrorCode
 src/Domain           HeaderInspector、TokenDecoder、TokenManager（纯认证逻辑）
 src/Infrastructure   SystemClock、RandomIdGenerator、InMemoryTokenStore、ThinkCacheTokenStore
 src/Application      JwtService（异常 → Result）
@@ -206,7 +219,7 @@ composer test
 composer analyse
 ```
 
-测试场景清单：配置校验、签发/验签、密钥轮换、类型隔离、刷新轮换与重放检测、注销、篡改签名、`alg`/`kid` 攻击、过期、issuer/audience、缓存 TTL、Result 渲染与状态映射、Bearer 提取、中间件、翻译 provider。并发刷新检测通过缓存 handler 替身验证不同原子路径；真实驱动的并发行为取决于所选缓存后端。
+测试场景清单：配置校验、TokenMode 隔离、签发/验签、密钥轮换、类型隔离、刷新轮换与重放检测、注销、篡改签名、`alg`/`kid` 攻击、过期、issuer/audience、缓存 TTL、Result 渲染与状态映射、Bearer 提取、中间件、翻译 provider、配置示例一致性。并发刷新检测通过缓存 handler 替身验证不同原子路径；真实驱动的并发行为取决于所选缓存后端。
 
 CI 会在安装 `openssl`/`sodium` 后以 `--fail-on-skipped` 运行测试，避免关键算法分支被静默跳过。
 

@@ -30,10 +30,12 @@ use Initearth\ThinkJwt\Domain\HeaderInspector;
 use Initearth\ThinkJwt\Domain\TokenDecoder;
 use Initearth\ThinkJwt\Domain\TokenManager;
 use Initearth\ThinkJwt\Enums\JwtErrorCode;
+use Initearth\ThinkJwt\Enums\TokenMode;
 use Initearth\ThinkJwt\Exception\JwtException;
 use Initearth\ThinkJwt\Infrastructure\InMemoryTokenStore;
 use Initearth\ThinkJwt\Infrastructure\ThinkCacheTokenStore;
 use Initearth\ThinkJwt\ValueObject\Claims;
+use Initearth\ThinkJwt\ValueObject\TokenPair;
 use PHPUnit\Framework\TestCase;
 use Tests\Support\MutableClock;
 use Tests\Support\SequentialIdGenerator;
@@ -149,6 +151,8 @@ final class JwtTest extends TestCase
         self::assertSame(900, $config->accessTtl);
         self::assertSame(604800, $config->refreshTtl);
         self::assertSame(2592000, $config->absoluteSessionTtl);
+        self::assertSame(TokenMode::AccessRefresh, $config->mode);
+        self::assertTrue($config->requireAtomicTokenStore);
     }
 
     public function testConfigRejectsShortHmacSecret(): void
@@ -176,6 +180,52 @@ final class JwtTest extends TestCase
         JwtConfig::fromArray($raw);
     }
 
+    public function testAccessTokenModeIsAccessOnlyByDefault(): void
+    {
+        $raw = $this->rawConfig();
+        unset($raw['token_mode']);
+
+        $config = JwtConfig::fromArray($raw);
+
+        self::assertSame(TokenMode::AccessOnly, $config->mode);
+        self::assertTrue($config->requireAtomicTokenStore);
+    }
+
+    public function testConfigRejectsInvalidTokenMode(): void
+    {
+        $raw = $this->rawConfig();
+        $raw['token_mode'] = 'unknown';
+
+        $this->expectException(JwtException::class);
+        $this->expectExceptionCode(JwtErrorCode::ConfigInvalid->code());
+
+        JwtConfig::fromArray($raw);
+    }
+
+    public function testConfigRejectsInvalidRequireAtomicTokenStore(): void
+    {
+        $raw = $this->rawConfig();
+        $raw['require_atomic_token_store'] = 'not-a-bool';
+
+        $this->expectException(JwtException::class);
+        $this->expectExceptionCode(JwtErrorCode::ConfigInvalid->code());
+
+        JwtConfig::fromArray($raw);
+    }
+
+    public function testPublishedAndExampleConfigStayInSync(): void
+    {
+        $root = dirname(__DIR__);
+        $published = file_get_contents($root . '/config/config.php');
+        $example = file_get_contents($root . '/examples/config/jwt.php');
+        self::assertIsString($published);
+        self::assertIsString($example);
+
+        $normalize = static fn (string $content): string => str_replace(["\r\n", "\r"], "\n", $content);
+
+        self::assertSame($normalize($published), $normalize($example));
+    }
+
     public function testIssueAndVerifyRoundTrip(): void
     {
         $manager = $this->manager();
@@ -186,6 +236,51 @@ final class JwtTest extends TestCase
         self::assertSame('user-1', $context->subject());
         self::assertSame(['user_id' => 12], $context->data);
         self::assertSame($pair->sessionId, $context->claims->sessionId);
+    }
+
+    public function testAccessOnlyIssuesSingleTokenAndSupportsLogout(): void
+    {
+        $manager = $this->accessOnlyManager();
+        $pair = $manager->issue('user-1', ['user_id' => 12]);
+
+        self::assertNull($pair->refreshToken);
+        self::assertArrayNotHasKey('refresh_token', $pair->toArray());
+        self::assertSame('user-1', $manager->verify($pair->accessToken)->subject());
+
+        $manager->revoke($pair->accessToken);
+
+        $this->expectException(JwtException::class);
+        $this->expectExceptionCode(JwtErrorCode::SessionRevoked->code());
+
+        $manager->verify($pair->accessToken);
+    }
+
+    public function testRefreshIsDisabledInAccessOnlyMode(): void
+    {
+        $manager = $this->accessOnlyManager();
+        $pair = $manager->issue('user-1');
+
+        $this->expectException(JwtException::class);
+        $this->expectExceptionCode(JwtErrorCode::RefreshDisabled->code());
+
+        $manager->refresh($pair->accessToken);
+    }
+
+    public function testRevokeAcceptsExpiredAccessTokenInAccessOnlyMode(): void
+    {
+        $clock = new MutableClock(1_700_000_000);
+        $store = new InMemoryTokenStore($clock);
+        $manager = $this->accessOnlyManager($clock, $store);
+        $pair = $manager->issue('user-1');
+        $clock->time += 931;
+
+        $manager->revoke($pair->accessToken);
+        $clock->time -= 931;
+
+        $this->expectException(JwtException::class);
+        $this->expectExceptionCode(JwtErrorCode::SessionRevoked->code());
+
+        $manager->verify($pair->accessToken);
     }
 
     public function testAccessTokenCannotBeUsedAsRefreshToken(): void
@@ -207,38 +302,36 @@ final class JwtTest extends TestCase
         $this->expectException(JwtException::class);
         $this->expectExceptionCode(JwtErrorCode::TokenTypeInvalid->code());
 
-        $manager->verify($pair->refreshToken);
+        $manager->verify($this->refreshTokenOf($pair));
     }
 
     public function testRefreshRotatesRefreshTokenAndKeepsSession(): void
     {
         $manager = $this->manager();
         $first = $manager->issue('user-1', ['role' => 'admin']);
-        $second = $manager->refresh($first->refreshToken);
+        $second = $manager->refresh($this->refreshTokenOf($first));
 
-        self::assertNotSame($first->refreshToken, $second->refreshToken);
+        self::assertNotSame($this->refreshTokenOf($first), $this->refreshTokenOf($second));
         self::assertSame($first->sessionId, $second->sessionId);
         self::assertSame($first->absoluteExpiresAt, $second->absoluteExpiresAt);
         self::assertSame(['role' => 'admin'], $manager->verify($second->accessToken)->data);
     }
 
-    public function testRefreshReuseRevokesSession(): void
+    public function testRefreshReuseDoesNotRevokeSuccessfulSession(): void
     {
         $manager = $this->manager();
         $pair = $manager->issue('user-1');
-        $manager->refresh($pair->refreshToken);
+        $replacement = $manager->refresh($this->refreshTokenOf($pair));
 
         try {
-            $manager->refresh($pair->refreshToken);
+            $manager->refresh($this->refreshTokenOf($pair));
             self::fail('重复使用的刷新令牌必须被拒绝');
         } catch (JwtException $e) {
             self::assertSame(JwtErrorCode::RefreshTokenReused, $e->errorCode);
         }
 
-        $this->expectException(JwtException::class);
-        $this->expectExceptionCode(JwtErrorCode::SessionRevoked->code());
-
-        $manager->verify($pair->accessToken);
+        self::assertSame('user-1', $manager->verify($replacement->accessToken)->subject());
+        self::assertSame('user-1', $manager->verify($pair->accessToken)->subject());
     }
 
     public function testRefreshWithinLeewayRotatesWithoutRevokingSession(): void
@@ -251,14 +344,14 @@ final class JwtTest extends TestCase
 
         $clock->time = $issuedAt + $refreshTtl + 10;
 
-        $refreshed = $manager->refresh($pair->refreshToken);
+        $refreshed = $manager->refresh($this->refreshTokenOf($pair));
 
-        self::assertNotSame($pair->refreshToken, $refreshed->refreshToken);
+        self::assertNotSame($this->refreshTokenOf($pair), $this->refreshTokenOf($refreshed));
         self::assertSame($pair->sessionId, $refreshed->sessionId);
         self::assertSame('user-1', $manager->verify($refreshed->accessToken)->subject());
 
         try {
-            $manager->refresh($pair->refreshToken);
+            $manager->refresh($this->refreshTokenOf($pair));
             self::fail('宽限期内的旧刷新令牌仍必须只能使用一次');
         } catch (JwtException $e) {
             self::assertSame(JwtErrorCode::RefreshTokenReused, $e->errorCode);
@@ -281,15 +374,15 @@ final class JwtTest extends TestCase
         $failingManager = $this->managerForConfig($this->config(), $clock, $store, $failingIds);
 
         try {
-            $failingManager->refresh($pair->refreshToken);
+            $failingManager->refresh($this->refreshTokenOf($pair));
             self::fail('签发失败时必须抛出异常');
         } catch (\RuntimeException $e) {
             self::assertSame('id generator unavailable', $e->getMessage());
         }
 
-        $refreshed = $manager->refresh($pair->refreshToken);
+        $refreshed = $manager->refresh($this->refreshTokenOf($pair));
 
-        self::assertNotSame($pair->refreshToken, $refreshed->refreshToken);
+        self::assertNotSame($this->refreshTokenOf($pair), $this->refreshTokenOf($refreshed));
     }
 
     public function testRevokeInvalidatesAccessAndSession(): void
@@ -309,7 +402,24 @@ final class JwtTest extends TestCase
         $manager = $this->manager();
         $pair = $manager->issue('user-1');
 
-        $manager->revoke($pair->refreshToken);
+        $manager->revoke($this->refreshTokenOf($pair));
+
+        $this->expectException(JwtException::class);
+        $this->expectExceptionCode(JwtErrorCode::SessionRevoked->code());
+
+        $manager->verify($pair->accessToken);
+    }
+
+    public function testRevokeAcceptsExpiredRefreshToken(): void
+    {
+        $clock = new MutableClock(1_700_000_000);
+        $store = new InMemoryTokenStore($clock);
+        $manager = $this->manager($clock, $store);
+        $pair = $manager->issue('user-1');
+        $clock->time += 604_801;
+
+        $manager->revoke($this->refreshTokenOf($pair));
+        $clock->time -= 604_801;
 
         $this->expectException(JwtException::class);
         $this->expectExceptionCode(JwtErrorCode::SessionRevoked->code());
@@ -328,6 +438,55 @@ final class JwtTest extends TestCase
         $this->expectExceptionCode(JwtErrorCode::SignatureInvalid->code());
 
         $manager->verify(implode('.', $parts));
+    }
+
+    public function testTokenWithoutModeIsRejected(): void
+    {
+        $manager = $this->manager();
+        $pair = $manager->issue('user-1');
+        $token = $this->reencodePayload(
+            $pair->accessToken,
+            static function (array $payload): array {
+                unset($payload['mode']);
+
+                return $payload;
+            },
+        );
+
+        $this->expectException(JwtException::class);
+        $this->expectExceptionCode(JwtErrorCode::PayloadInvalid->code());
+
+        $manager->verify($token);
+    }
+
+    public function testTokenModeMismatchIsRejected(): void
+    {
+        $pair = $this->manager()->issue('user-1');
+        $other = $this->accessOnlyManager();
+
+        $this->expectException(JwtException::class);
+        $this->expectExceptionCode(JwtErrorCode::TokenModeInvalid->code());
+
+        $other->verify($pair->accessToken);
+    }
+
+    public function testRefreshTokenIsRejectedInAccessOnlyMode(): void
+    {
+        $pair = $this->manager()->issue('user-1');
+        $token = $this->reencodePayload(
+            $this->refreshTokenOf($pair),
+            static function (array $payload): array {
+                $payload['mode'] = TokenMode::AccessOnly->value;
+
+                return $payload;
+            },
+        );
+        $manager = $this->accessOnlyManager();
+
+        $this->expectException(JwtException::class);
+        $this->expectExceptionCode(JwtErrorCode::RefreshDisabled->code());
+
+        $manager->verify($token);
     }
 
     public function testUnknownKeyIdIsRejectedWithoutMessageMatching(): void
@@ -441,13 +600,24 @@ final class JwtTest extends TestCase
         self::assertArrayHasKey('refresh_token', $data);
     }
 
+    public function testServiceIssueOmitsRefreshTokenInAccessOnlyMode(): void
+    {
+        $result = (new JwtService($this->accessOnlyManager()))->issue('user-1');
+
+        self::assertTrue($result->code->isSuccess());
+        $data = $result->data;
+        self::assertIsArray($data);
+        self::assertArrayHasKey('access_token', $data);
+        self::assertArrayNotHasKey('refresh_token', $data);
+    }
+
     public function testServiceReportsRefreshAndRevokeCodes(): void
     {
         $manager = $this->manager();
         $service = new JwtService($manager);
         $pair = $manager->issue('user-1');
 
-        $refreshed = $service->refresh($pair->refreshToken);
+        $refreshed = $service->refresh($this->refreshTokenOf($pair));
         self::assertSame(JwtErrorCode::TokenRefreshed, $refreshed->code);
         $data = $refreshed->data;
         self::assertIsArray($data);
@@ -845,6 +1015,118 @@ final class JwtTest extends TestCase
         });
     }
 
+    public function testThinkCacheStoreUsesPredisSetArguments(): void
+    {
+        $handler = new class {
+            /** @var list<mixed> */
+            public array $arguments = [];
+
+            /**
+             * @param array<int|string, mixed> $arguments
+             */
+            public function createCommand(string $name, array $arguments = []): mixed
+            {
+                return null;
+            }
+
+            public function set(string $key, mixed $value, mixed ...$arguments): bool
+            {
+                $this->arguments = array_values($arguments);
+
+                return true;
+            }
+        };
+
+        $driver = $this->createMock(Driver::class);
+        $driver->method('getCacheKey')->willReturnCallback(
+            static fn (string $key): string => 'app:' . $key,
+        );
+        $driver->method('handler')->willReturn($handler);
+
+        $cache = $this->createMock(Cache::class);
+        $cache->method('store')->willReturn($driver);
+
+        $this->withThinkCache($cache, static function () use ($handler): void {
+            $store = new ThinkCacheTokenStore();
+
+            self::assertTrue($store->tryRevokeRefresh('jti-predis', 12));
+            self::assertSame(['NX', 'EX', 12], $handler->arguments);
+        });
+    }
+
+    public function testThinkCacheStoreConvertsMemcacheTtlBeyondLimit(): void
+    {
+        $handler = new class {
+            public int $ttl = 0;
+
+            public function add(string $key, mixed $value, int $flags, int $ttl): bool
+            {
+                $this->ttl = $ttl;
+
+                return true;
+            }
+        };
+
+        $driver = $this->createMock(Driver::class);
+        $driver->method('getCacheKey')->willReturnCallback(
+            static fn (string $key): string => 'app:' . $key,
+        );
+        $driver->method('handler')->willReturn($handler);
+
+        $cache = $this->createMock(Cache::class);
+        $cache->method('store')->willReturn($driver);
+
+        $this->withThinkCache($cache, static function () use ($handler): void {
+            $store = new ThinkCacheTokenStore();
+            $before = time();
+
+            self::assertTrue($store->tryRevokeRefresh('jti-long', 2_592_001));
+            self::assertGreaterThanOrEqual($before + 2_592_001, $handler->ttl);
+            self::assertLessThanOrEqual(time() + 2_592_001, $handler->ttl);
+        });
+    }
+
+    public function testThinkCacheStoreReportsCleanupFailureAfterExpireFailure(): void
+    {
+        $handler = new class {
+            public function setnx(string $key, mixed $value): bool
+            {
+                return true;
+            }
+
+            public function expire(string $key, int $ttl): bool
+            {
+                return false;
+            }
+
+            public function del(string $key): bool
+            {
+                return false;
+            }
+        };
+
+        $driver = $this->createMock(Driver::class);
+        $driver->method('getCacheKey')->willReturnCallback(
+            static fn (string $key): string => 'app:' . $key,
+        );
+        $driver->method('handler')->willReturn($handler);
+
+        $cache = $this->createMock(Cache::class);
+        $cache->method('store')->willReturn($driver);
+
+        $this->withThinkCache($cache, static function (): void {
+            $store = new ThinkCacheTokenStore();
+
+            try {
+                $store->tryRevokeRefresh('jti-cleanup', 9);
+                self::fail('清理失败时必须抛 CacheError');
+            } catch (JwtException $e) {
+                self::assertSame(JwtErrorCode::CacheError, $e->errorCode);
+                self::assertInstanceOf(\RuntimeException::class, $e->getPrevious());
+            }
+        });
+    }
+
     public function testThinkCacheStoreDoesNotDoubleWrapCacheError(): void
     {
         $app = new App();
@@ -1128,6 +1410,64 @@ final class JwtTest extends TestCase
         self::assertSame('user-1', $manager->verify($pair->accessToken)->subject());
     }
 
+    private function accessOnlyManager(
+        ?Clock $clock = null,
+        ?InMemoryTokenStore $store = null,
+    ): TokenManager {
+        $raw = $this->rawConfig();
+        $raw['token_mode'] = TokenMode::AccessOnly->value;
+
+        return $this->managerForConfig(JwtConfig::fromArray($raw), $clock, $store);
+    }
+
+    private function refreshTokenOf(TokenPair $pair): string
+    {
+        if ($pair->refreshToken === null) {
+            self::fail('Expected a refresh token.');
+        }
+
+        return $pair->refreshToken;
+    }
+
+    /**
+     * @param callable(array<string, mixed>): array<string, mixed> $mutate
+     */
+    private function reencodePayload(string $token, callable $mutate): string
+    {
+        $parts = explode('.', $token);
+        if (count($parts) !== 3) {
+            self::fail('无法解析 JWT 分段');
+        }
+
+        $header = json_decode($this->decodeBase64Url($parts[0]), true);
+        $payload = json_decode($this->decodeBase64Url($parts[1]), true);
+        if (!is_array($header) || !is_array($payload)) {
+            self::fail('无法解析 JWT header 或 payload');
+        }
+        $algorithm = $header['alg'] ?? null;
+        $keyId = $header['kid'] ?? null;
+        if (!is_string($algorithm) || !is_string($keyId)) {
+            self::fail('JWT header 缺少 alg 或 kid');
+        }
+
+        $normalized = [];
+        foreach ($payload as $key => $value) {
+            $normalized[(string) $key] = $value;
+        }
+
+        /** @var array<string, mixed> $payload */
+        $payload = $mutate($normalized);
+
+        return JWT::encode($payload, self::SECRET, $algorithm, $keyId);
+    }
+
+    private function decodeBase64Url(string $value): string
+    {
+        $decoded = base64_decode(strtr($value, '-_', '+/'), true);
+
+        return $decoded === false ? '' : $decoded;
+    }
+
     private function request(string $authorization = ''): Request
     {
         $request = new Request();
@@ -1216,6 +1556,7 @@ final class JwtTest extends TestCase
     private function rawConfig(): array
     {
         return [
+            'token_mode'           => TokenMode::AccessRefresh->value,
             'active_key_id'        => 'main',
             'keys'                 => [
                 'main' => [

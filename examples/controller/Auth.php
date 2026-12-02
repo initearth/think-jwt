@@ -24,6 +24,7 @@ final class Auth
         return $this->render(Jwt::verify());
     }
 
+    // 仅在 token_mode=access_refresh 时可用；access_only 下返回 401016。
     public function refresh(): ThinkResponse
     {
         return $this->render(Jwt::refresh());
