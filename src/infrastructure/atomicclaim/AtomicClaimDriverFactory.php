@@ -10,6 +10,9 @@ use Initearth\ThinkJwt\enum\AtomicClaimDriverType;
 use Initearth\ThinkJwt\infrastructure\SystemClock;
 use think\Cache;
 
+/**
+ * @internal
+ */
 final readonly class AtomicClaimDriverFactory
 {
     public function create(AtomicClaimDriverType $type, Cache $cache, ?Clock $clock = null): AtomicClaimDriver

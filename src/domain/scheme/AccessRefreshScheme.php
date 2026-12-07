@@ -9,6 +9,9 @@ use Initearth\ThinkJwt\enum\TokenType;
 use Initearth\ThinkJwt\valueobject\Claims;
 use Initearth\ThinkJwt\valueobject\TokenPair;
 
+/**
+ * @internal
+ */
 final readonly class AccessRefreshScheme extends AbstractTokenScheme
 {
     public function mode(): TokenMode

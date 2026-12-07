@@ -12,6 +12,9 @@ use RuntimeException;
 use think\Cache;
 use Throwable;
 
+/**
+ * @internal
+ */
 final readonly class MemcachedAtomicClaimDriver implements AtomicClaimDriver
 {
     private const string MARKER = '1';
@@ -27,7 +30,8 @@ final readonly class MemcachedAtomicClaimDriver implements AtomicClaimDriver
     {
         try {
             $driver = $this->cache->store();
-            $add = [$driver->handler(), 'add'];
+            $handler = AtomicClaimGuard::assertHandlerMethod($this->cache, 'add');
+            $add = [$handler, 'add'];
             if (!is_callable($add)) {
                 throw new RuntimeException('memcached handler does not expose add().');
             }

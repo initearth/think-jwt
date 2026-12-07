@@ -20,10 +20,17 @@ final readonly class BearerTokenExtractor implements TokenExtractor
                 ?: $request->server('REDIRECT_HTTP_AUTHORIZATION');
         }
 
-        if (!is_string($header) || preg_match('/^Bearer\s+(.+)$/i', trim($header), $matches) !== 1) {
+        if (!is_string($header)) {
             return '';
         }
 
-        return trim($matches[1]);
+        $header = trim($header);
+        // 提取器只负责取出 Bearer 值；格式校验由 TokenDecoder 负责。
+        // 这里限制长度并拒绝内嵌空白/控制字符，避免异常输入进入解码链。
+        if (preg_match('/^Bearer[ \t]+(\S{1,16384})$/i', $header, $matches) !== 1) {
+            return '';
+        }
+
+        return $matches[1];
     }
 }

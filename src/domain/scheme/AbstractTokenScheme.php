@@ -14,6 +14,9 @@ use Initearth\ThinkJwt\enum\TokenType;
 use Initearth\ThinkJwt\exception\JwtException;
 use Initearth\ThinkJwt\valueobject\Claims;
 
+/**
+ * @internal
+ */
 abstract readonly class AbstractTokenScheme implements TokenScheme
 {
     public function __construct(

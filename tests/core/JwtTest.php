@@ -496,12 +496,39 @@ final class JwtTest extends TestCase
         $manager = $this->manager();
         $pair = $manager->issue('user-1');
         $parts = explode('.', $pair->accessToken);
-        $parts[2] = str_rot13($parts[2]);
+
+        // 合法 base64url 但签名值已改变 → SignatureInvalid。
+        $parts[2] = rtrim(strtr(base64_encode(str_repeat("\x01", 32)), '+/', '-_'), '=');
 
         $this->expectException(JwtException::class);
         $this->expectExceptionCode(JwtErrorCode::SignatureInvalid->code());
 
         $manager->verify(implode('.', $parts));
+    }
+
+    public function testNonCanonicalBase64UrlIsRejected(): void
+    {
+        $manager = $this->manager();
+        $pair = $manager->issue('user-1');
+        $parts = explode('.', $pair->accessToken);
+
+        // base64url 不允许填充符；带 '=' 的变体必须被拒绝。
+        $parts[2] .= '=';
+
+        $this->expectException(JwtException::class);
+        $this->expectExceptionCode(JwtErrorCode::InvalidToken->code());
+
+        $manager->verify(implode('.', $parts));
+    }
+
+    public function testOversizedTokenIsRejected(): void
+    {
+        $manager = $this->manager();
+
+        $this->expectException(JwtException::class);
+        $this->expectExceptionCode(JwtErrorCode::InvalidToken->code());
+
+        $manager->verify(str_repeat('x', 16385));
     }
 
     public function testTokenWithoutModeIsRejected(): void
@@ -512,6 +539,28 @@ final class JwtTest extends TestCase
             $pair->accessToken,
             static function (array $payload): array {
                 unset($payload['mode']);
+
+                return $payload;
+            },
+        );
+
+        $this->expectException(JwtException::class);
+        $this->expectExceptionCode(JwtErrorCode::PayloadInvalid->code());
+
+        $manager->verify($token);
+    }
+
+    public function testTokenWithIssuedAtAfterExpirationIsRejected(): void
+    {
+        $manager = $this->manager();
+        $pair = $manager->issue('user-1');
+        $token = $this->reencodePayload(
+            $pair->accessToken,
+            static function (array $payload): array {
+                $exp = $payload['exp'] ?? null;
+                if (is_int($exp)) {
+                    $payload['iat'] = $exp + 1;
+                }
 
                 return $payload;
             },
@@ -784,6 +833,13 @@ final class JwtTest extends TestCase
         self::assertSame('', (new BearerTokenExtractor())->extract($request));
     }
 
+    public function testBearerExtractorRejectsEmbeddedWhitespace(): void
+    {
+        $request = $this->request("Bearer abc.def.ghi\ninjected");
+
+        self::assertSame('', (new BearerTokenExtractor())->extract($request));
+    }
+
     public function testMiddlewareInjectsAuthenticatedData(): void
     {
         $manager = $this->manager();
@@ -936,6 +992,17 @@ final class JwtTest extends TestCase
 
         self::assertTrue($driver->claim('jwt:refresh:jti-short', 11));
         self::assertSame(11, $handler->calls[1]['expiration']);
+    }
+
+    public function testAtomicClaimDriverRejectsBackendWithoutPrimitive(): void
+    {
+        $cache = $this->cacheWithHandler(new \stdClass());
+        $driver = new PhpRedisAtomicClaimDriver($cache);
+
+        $this->expectException(JwtException::class);
+        $this->expectExceptionCode(JwtErrorCode::CacheError->code());
+
+        $driver->claim('jwt:refresh:jti-1', 12);
     }
 
     public function testAtomicClaimDriverFactoryCreatesSupportedDrivers(): void
@@ -1313,6 +1380,53 @@ final class JwtTest extends TestCase
         $pair = $manager->issue('user-1');
 
         self::assertSame('user-1', $manager->verify($pair->accessToken)->subject);
+    }
+
+    public function testConfigRejectsMismatchedEdDsaKeyPair(): void
+    {
+        if (!extension_loaded('sodium')) {
+            self::markTestSkipped('sodium extension is required for EdDSA.');
+        }
+
+        $keyPair = sodium_crypto_sign_keypair();
+        $otherPair = sodium_crypto_sign_keypair();
+        $secret = rtrim(strtr(base64_encode(sodium_crypto_sign_secretkey($keyPair)), '+/', '-_'), '=');
+        $otherPublicKey = rtrim(strtr(base64_encode(sodium_crypto_sign_publickey($otherPair)), '+/', '-_'), '=');
+
+        $raw = $this->rawConfig();
+        /** @var array<string, array<string, string>> $keys */
+        $keys = $raw['keys'];
+        $keys['main'] = [
+            'algorithm'  => 'EdDSA',
+            'secret'     => $secret,
+            'public_key' => $otherPublicKey,
+        ];
+        $raw['keys'] = $keys;
+
+        $this->expectException(JwtException::class);
+        $this->expectExceptionCode(JwtErrorCode::KeyInvalid->code());
+
+        JwtConfig::fromArray($raw);
+    }
+
+    public function testConfigRejectsExcessiveLeeway(): void
+    {
+        $raw = $this->rawConfig();
+        $raw['leeway'] = 3601;
+
+        $this->expectException(JwtException::class);
+        $this->expectExceptionCode(JwtErrorCode::ConfigInvalid->code());
+
+        JwtConfig::fromArray($raw);
+    }
+
+    public function testSigningKeyDoesNotExposeSecretsInDebugInfo(): void
+    {
+        $key = $this->config()->keys->active;
+        $debug = $key->__debugInfo();
+
+        self::assertSame('***', $debug['secret']);
+        self::assertStringNotContainsString(str_repeat('s', 32), var_export($debug, true));
     }
 
     private function accessOnlyManager(

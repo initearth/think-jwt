@@ -13,6 +13,9 @@ use Initearth\ThinkJwt\exception\JwtException;
 use think\Cache;
 use Throwable;
 
+/**
+ * @internal
+ */
 final readonly class ThinkCacheTokenStore implements AccessRevocationStore, RefreshReplayGuard, SessionRevocationStore
 {
     private const string PREFIX = 'jwt:';

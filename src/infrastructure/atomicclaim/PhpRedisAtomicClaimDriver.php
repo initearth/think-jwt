@@ -11,6 +11,9 @@ use RuntimeException;
 use think\Cache;
 use Throwable;
 
+/**
+ * @internal
+ */
 final readonly class PhpRedisAtomicClaimDriver implements AtomicClaimDriver
 {
     private const string MARKER = '1';
@@ -23,7 +26,8 @@ final readonly class PhpRedisAtomicClaimDriver implements AtomicClaimDriver
     {
         try {
             $driver = $this->cache->store();
-            $set = [$driver->handler(), 'set'];
+            $handler = AtomicClaimGuard::assertHandlerMethod($this->cache, 'set');
+            $set = [$handler, 'set'];
             if (!is_callable($set)) {
                 throw new RuntimeException('phpredis handler does not expose set().');
             }

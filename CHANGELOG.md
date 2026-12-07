@@ -13,8 +13,17 @@ and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.
 - Bundled default configuration in `config/config.php`; publishing `config/jwt.php` is optional.
 - `cs-check` / `cs-fix` scripts with PHP-CS-Fixer and a single CI matrix covering PHP 8.4/8.5 with stable and lowest dependencies.
 
+### Added
+
+- Canonical, unpadded base64url enforcement, a 16 KB token length limit, and configuration-time EdDSA key-pair matching.
+- `@internal` markers on implementation-only classes and `Result::failureReason()` for log-oriented exception access.
+
 ### Changed
 
+- `leeway` is now capped at `min(300, accessTtl)`.
+- `SigningKey` no longer exposes its secret via a public property; `var_dump` output is redacted via `__debugInfo()`.
+- Atomic claim drivers verify that the cache backend exposes the required primitive before use.
+- Bearer extraction rejects embedded whitespace and caps token length; `Claims` rejects `iat > exp`.
 - Source directories and namespace segments are now lowercase throughout, per the ThinkPHP package convention.
 - Default configuration centralized in the root `config/` directory, matching the official package layout.
 - `jwt:secret` command registration moved from `boot()` to `register()`.

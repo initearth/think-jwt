@@ -93,7 +93,7 @@ final class Claims
         $expiration        = self::intValue($values['exp'] ?? null);
         $absoluteExpiresAt = self::intValue($values['abs'] ?? null);
         if ($issuedAt <= 0 || $notBefore <= 0 || $expiration <= $notBefore
-            || $absoluteExpiresAt < $expiration) {
+            || $issuedAt > $expiration || $absoluteExpiresAt < $expiration) {
             throw JwtException::of(JwtErrorCode::PayloadInvalid);
         }
 

@@ -86,8 +86,10 @@ return [
 约束：
 
 - `access_only` 要求 `absolute_session_ttl >= access_ttl`；`access_refresh` 还要求 `refresh_ttl > access_ttl`。
-- RS256 的 `secret` 是至少 2048 位的 PEM 私钥，`public_key` 是对应公钥；EdDSA 需要 `ext-sodium`，密钥为 base64url 字符串。
+- `leeway` 上限为 `min(300, access_ttl)`，超出时抛出 `500102 ConfigInvalid`。
+- RS256 的 `secret` 是至少 2048 位的 PEM 私钥，`public_key` 是对应公钥；EdDSA 需要 `ext-sodium`，密钥为单行 base64url 字符串，且配置阶段会校验公私钥是否配对。
 - `atomic_claim_driver` 与缓存后端不匹配时直接抛 `500104 CacheError`，不降级。
+- Token 采用无填充的规范化 base64url 编码，长度上限 16 KB；非规范编码或超长 Token 会被拒绝。
 
 配置在 `JwtConfig` 首次被容器解析时一次性校验，无全局状态。用户配置与包内默认配置通过 `array_replace` 合并，因此只覆盖需要修改的键即可。
 

@@ -7,6 +7,9 @@ namespace Initearth\ThinkJwt\domain\scheme;
 use Initearth\ThinkJwt\enum\TokenMode;
 use Initearth\ThinkJwt\valueobject\TokenPair;
 
+/**
+ * @internal
+ */
 final readonly class AccessOnlyScheme extends AbstractTokenScheme
 {
     public function mode(): TokenMode

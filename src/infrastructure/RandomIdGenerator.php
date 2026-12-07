@@ -8,6 +8,9 @@ use Initearth\ThinkJwt\contract\IdGenerator;
 use RuntimeException;
 use Throwable;
 
+/**
+ * @internal
+ */
 final readonly class RandomIdGenerator implements IdGenerator
 {
     public function generate(): string

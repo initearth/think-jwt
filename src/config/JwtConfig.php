@@ -35,7 +35,8 @@ final class JwtConfig
         };
 
         if ($accessTtl <= 0 || $refreshTtl <= 0 || $absoluteSessionTtl <= 0
-            || $leeway < 0 || $issuer === '' || $audience === '' || !$ttlRelationsValid) {
+            || $leeway < 0 || $leeway > self::maxLeeway($accessTtl)
+            || $issuer === '' || $audience === '' || !$ttlRelationsValid) {
             throw JwtException::of(JwtErrorCode::ConfigInvalid);
         }
     }
@@ -104,15 +105,33 @@ final class JwtConfig
     {
         $valid = match ($algorithm) {
             Algorithm::HS256 => strlen($secret) >= 32,
-            Algorithm::EdDSA => extension_loaded('sodium')
-                && strlen(self::decodeBase64Url($secret)) === 64
-                && strlen(self::decodeBase64Url($verificationKey)) === 32,
+            Algorithm::EdDSA => self::validEdDsaPair($secret, $verificationKey),
             Algorithm::RS256 => self::validRsaPair($secret, $verificationKey),
         };
 
         if (!$valid) {
             throw JwtException::of(JwtErrorCode::KeyInvalid);
         }
+    }
+
+    private static function validEdDsaPair(string $secret, string $verificationKey): bool
+    {
+        if (!extension_loaded('sodium')) {
+            return false;
+        }
+
+        $secretBytes = self::decodeBase64Url($secret);
+        $publicBytes = self::decodeBase64Url($verificationKey);
+        if (strlen($secretBytes) !== SODIUM_CRYPTO_SIGN_SECRETKEYBYTES
+            || strlen($publicBytes) !== SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES) {
+            return false;
+        }
+
+        // 配置阶段即校验公私钥配对，避免运行期验签统一报 SignatureInvalid。
+        return hash_equals(
+            sodium_crypto_sign_publickey_from_secretkey($secretBytes),
+            $publicBytes,
+        );
     }
 
     private static function validRsaPair(string $secret, string $verificationKey): bool
@@ -147,11 +166,20 @@ final class JwtConfig
 
     private static function decodeBase64Url(string $key): string
     {
-        $lines   = array_filter(explode("\n", str_replace("\r", '', $key)));
-        $encoded = (string) end($lines);
-        $decoded = base64_decode(strtr($encoded, '-_', '+/'), true);
+        // EdDSA 密钥必须是单行 base64url；多行内容不再静默取末行。
+        $trimmed = trim(str_replace(["\r", "\n"], '', $key));
+        if ($trimmed === '' || preg_match('/^[A-Za-z0-9_-]+$/', $trimmed) !== 1) {
+            return '';
+        }
+
+        $decoded = base64_decode(strtr($trimmed, '-_', '+/'), true);
 
         return $decoded === false ? '' : $decoded;
+    }
+
+    private static function maxLeeway(int $accessTtl): int
+    {
+        return min(300, $accessTtl);
     }
 
     /**

@@ -10,6 +10,9 @@ use Initearth\ThinkResponse\Contracts\Formatter as FormatterContract;
 use Initearth\ThinkResponse\Http\JsonResponse;
 use LogicException;
 
+/**
+ * @internal
+ */
 final readonly class ResultRenderer
 {
     private ArrayFormatterContract $arrayFormatter;

@@ -6,6 +6,9 @@ namespace Initearth\ThinkJwt\infrastructure\atomicclaim;
 
 use Stringable;
 
+/**
+ * @internal
+ */
 final class AtomicClaimResult
 {
     public static function accepted(bool|string|object $result): bool

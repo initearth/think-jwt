@@ -13,6 +13,7 @@ use Initearth\ThinkJwt\enum\JwtErrorCode;
 use Initearth\ThinkJwt\enum\TokenMode;
 use Initearth\ThinkJwt\enum\TokenType;
 use Initearth\ThinkJwt\exception\JwtException;
+use Initearth\ThinkJwt\infrastructure\Base64UrlCodec;
 use Initearth\ThinkJwt\valueobject\Claims;
 use JsonException;
 use SodiumException;
@@ -23,6 +24,9 @@ use Throwable;
  *
  * 签名校验与时间戳校验全部基于注入的 Clock，绝不改写 JWT::$leeway / JWT::$timestamp，
  * 因此可在 Think-Swoole 常驻内存与协程环境中安全复用。
+ */
+/**
+ * @internal
  */
 final readonly class TokenDecoder
 {
@@ -37,13 +41,10 @@ final readonly class TokenDecoder
     {
         $key = $this->config->keys->active;
 
+        $payload = $claims->toPayload();
+
         try {
-            return JWT::encode(
-                $claims->toPayload(),
-                $key->secret,
-                $key->algorithm->value,
-                $key->id,
-            );
+            return $key->sign($payload);
         } catch (Throwable $e) {
             throw JwtException::of(JwtErrorCode::EncryptError, $e);
         }
@@ -70,7 +71,7 @@ final readonly class TokenDecoder
             throw JwtException::of(JwtErrorCode::TokenAlgorithmInvalid);
         }
 
-        $segments = explode('.', $token);
+        $segments = $header->segments;
         $signature = self::decodeBase64Url($segments[2] ?? '');
         if ($signature === '') {
             throw JwtException::of(JwtErrorCode::InvalidToken);
@@ -102,10 +103,7 @@ final readonly class TokenDecoder
     private function verifySignature(string $signingInput, string $signature, SigningKey $key): void
     {
         $valid = match ($key->algorithm) {
-            Algorithm::HS256 => hash_equals(
-                hash_hmac('sha256', $signingInput, $key->secret, true),
-                $signature,
-            ),
+            Algorithm::HS256 => hash_equals($key->hmac($signingInput), $signature),
             Algorithm::RS256 => openssl_verify(
                 $signingInput,
                 $signature,
@@ -159,8 +157,6 @@ final readonly class TokenDecoder
 
     private static function decodeBase64Url(string $value): string
     {
-        $decoded = base64_decode(strtr($value, '-_', '+/'), true);
-
-        return $decoded === false ? '' : $decoded;
+        return Base64UrlCodec::decode($value);
     }
 }

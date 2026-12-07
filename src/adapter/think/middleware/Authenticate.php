@@ -8,7 +8,6 @@ use Closure;
 use Initearth\ThinkJwt\adapter\thinkresponse\ResponsiveJwtException;
 use Initearth\ThinkJwt\application\JwtService;
 use Initearth\ThinkJwt\contract\TokenExtractor;
-use LogicException;
 use think\Request;
 
 final readonly class Authenticate
@@ -19,6 +18,9 @@ final readonly class Authenticate
     ) {
     }
 
+    /**
+     * @param Closure(Request): object $next
+     */
     public function handle(Request $request, Closure $next): object
     {
         $result = $this->service->verify($this->extractor->extract($request));
@@ -31,11 +33,6 @@ final readonly class Authenticate
             $request->__set('jwtClaims', $result->claims);
         }
 
-        $response = $next($request);
-        if (!is_object($response)) {
-            throw new LogicException('JWT middleware expects the next handler to return an object.');
-        }
-
-        return $response;
+        return $next($request);
     }
 }
