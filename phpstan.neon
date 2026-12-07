@@ -5,8 +5,8 @@ parameters:
     level: 9
     paths:
         - src
-        - tests
         - config
+        - tests
         - examples
     bootstrapFiles:
         - vendor/autoload.php
@@ -15,13 +15,13 @@ parameters:
     typeAliases:
         JsonValue: 'int|float|string|bool|null|array<string, mixed>|list<mixed>|object'
     ignoreErrors:
-        # Pest 在运行时把测试闭包绑定到 Tests\TestCase，PHPStan 只能看到 PHPUnit\Framework\TestCase。
+        # Pest 在运行时把测试闭包绑定到 tests\TestCase，PHPStan 只能看到 PHPUnit\Framework\TestCase。
         -
             message: '#Call to an undefined method PHPUnit\\Framework\\TestCase::(configArray|claims|appWithBindings)\(\)\.$#'
-            path: tests/Feature/*
+            path: tests/integration/*
         -
             message: '#Access to an undefined property PHPUnit\\Framework\\TestCase::\$bindings\.$#'
-            path: tests/Feature/*
+            path: tests/integration/*
         # ThinkPHP 通过 __get 暴露容器服务与请求属性（$app->config、$request->jwtClaims 等）。
         -
             message: '#Access to an undefined property think\\App::\$[A-Za-z0-9_]+\.$#'

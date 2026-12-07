@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace app\middleware;
 
 use Closure;
-use Initearth\ThinkJwt\Adapter\Think\Middleware\Authenticate;
+use Initearth\ThinkJwt\adapter\think\middleware\Authenticate;
 use think\Request;
 
 /**
@@ -13,7 +13,7 @@ use think\Request;
  *
  * 也可以直接在 app/middleware.php 注册：
  *
- *   \Initearth\ThinkJwt\Adapter\Think\Middleware\Authenticate::class
+ *   \Initearth\ThinkJwt\adapter\think\middleware\Authenticate::class
  */
 final class JwtAuth
 {

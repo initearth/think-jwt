@@ -1,0 +1,12 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Initearth\ThinkJwt\enum;
+
+enum AtomicClaimDriverType: string
+{
+    case PhpRedis = 'phpredis';
+    case Predis = 'predis';
+    case Memcached = 'memcached';
+}

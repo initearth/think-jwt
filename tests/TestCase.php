@@ -2,19 +2,30 @@
 
 declare(strict_types=1);
 
-namespace Tests;
+namespace tests;
 
-use Initearth\ThinkJwt\Enums\TokenMode;
-use Initearth\ThinkJwt\Enums\TokenType;
-use Initearth\ThinkJwt\ValueObject\Claims;
+use Initearth\ThinkJwt\enum\TokenMode;
+use Initearth\ThinkJwt\enum\TokenType;
+use Initearth\ThinkJwt\valueobject\Claims;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase as PHPUnitTestCase;
 use think\App;
+use think\Container;
+use think\Env as ThinkEnv;
 
 abstract class TestCase extends PHPUnitTestCase
 {
     /** @var array<string, object|string|null> */
     protected array $bindings = [];
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        // env() 助手通过门面读取全局容器中的 env 服务；
+        // 单测不启动完整应用，这里提供最小实现。
+        Container::getInstance()->instance('env', new ThinkEnv());
+    }
 
     /**
      * @param array<string, JsonValue> $overrides

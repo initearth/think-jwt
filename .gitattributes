@@ -1,11 +1,12 @@
 * text=auto eol=lf
 
-/.codeartsdoer/ export-ignore
 /.github/ export-ignore
+/.php-cs-fixer.dist.php export-ignore
+/.php-cs-fixer.cache export-ignore
 /.phpunit.cache/ export-ignore
 /vendor/ export-ignore
 /.gitignore export-ignore
 /composer.lock export-ignore
-/phpstan.neon.dist export-ignore
+/phpstan.neon export-ignore
 /phpunit.xml.dist export-ignore
 /tests/ export-ignore

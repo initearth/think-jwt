@@ -4,9 +4,9 @@ declare(strict_types=1);
 
 namespace app\controller;
 
-use Initearth\ThinkJwt\Adapter\ThinkResponse\ResultRenderer;
-use Initearth\ThinkJwt\Application\JwtService;
-use Initearth\ThinkJwt\Contracts\Result;
+use Initearth\ThinkJwt\adapter\thinkresponse\ResultRenderer;
+use Initearth\ThinkJwt\application\JwtService;
+use Initearth\ThinkJwt\contract\Result;
 use think\Response as ThinkResponse;
 
 final class Auth
