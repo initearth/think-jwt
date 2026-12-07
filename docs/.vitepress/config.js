@@ -4,7 +4,7 @@ export default defineConfig({
   title: 'think-jwt',
   description: 'ThinkPHP 8.1 的 JWT 认证扩展包',
   lang: 'zh-CN',
-  base: '/think-jwt/',
+  base: process.env.VITEPRESS_BASE || '/think-jwt/',
   lastUpdated: true,
 
   themeConfig: {
