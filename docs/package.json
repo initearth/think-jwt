@@ -1,0 +1,16 @@
+{
+  "name": "think-jwt-docs",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vitepress dev .",
+    "build": "vitepress build .",
+    "preview": "vitepress preview .",
+    "deploy": "npm run build && gh-pages -d .vitepress/dist --dotfiles"
+  },
+  "devDependencies": {
+    "gh-pages": "^6.0.0",
+    "vitepress": "^1.0.0"
+  }
+}
