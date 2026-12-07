@@ -17,8 +17,9 @@
 | PHP | >= 8.4 | |
 | topthink/framework | >= 8.1 | |
 | firebase/php-jwt | ^7.2 | 仅用于签发；验签由本包独立完成 |
-| initearth/think-response | ^6.0 | 响应与异常渲染层 |
-| initearth/think-enum | ^4.0 | 枚举与多语言底座 |
+| ext-mbstring | * | 枚举文案大小写转换所需 |
+| initearth/think-response | ^9.0 | 响应与异常渲染层 |
+| initearth/think-enums | ^2.0 | 枚举与多语言底座 |
 
 ## 安装
 
@@ -166,7 +167,7 @@ return [
 | `contract\AccessRevocationStore` / `SessionRevocationStore` / `RefreshReplayGuard` | `infrastructure\ThinkCacheTokenStore` | 注销与重放存储 |
 | `contract\TokenExtractor` | `adapter\think\BearerTokenExtractor` | Bearer Token 提取 |
 
-自定义失败响应可替换 `ResultRenderer`，或自行实现 `think-response` 的格式化契约。
+自定义失败响应可替换 `ResultRenderer`（其构造函数接收 `think-response` 的 `Formatter` 与 `Response`），或自行实现 `think-response` 的格式化契约。
 
 ## 弃用说明
 
@@ -211,7 +212,7 @@ return [
 | `500103` | 认证处理异常 |
 | `500104` | 令牌存储异常 |
 
-消息文案内置于 `JwtErrorCode::messages()`，并遵循 `think-enum` 的 `enums` 语言包键约定，应用可在语言包中覆盖。消息优先级：显式消息 → `enums` 语言包 → `response.messages` → `JwtErrorCode` 内置文案 → `think-response` 默认消息。
+消息文案内置于 `JwtErrorCode::messages()`，并按 `think-enums` 的 case 名键约定写入 `enums` 语言包，应用可在语言包中覆盖。消息优先级：显式消息 → 已登记枚举的 `enums` 语言包/内置文案 → `response.messages` → `think-response` 状态码默认文案。
 
 ## 架构
 

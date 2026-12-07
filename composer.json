@@ -23,9 +23,10 @@
     "require": {
         "php": ">=8.4",
         "ext-json": "*",
+        "ext-mbstring": "*",
         "firebase/php-jwt": "^7.2",
-        "initearth/think-enum": "^4.0",
-        "initearth/think-response": "^6.0",
+        "initearth/think-enums": "^2.0",
+        "initearth/think-response": "^9.0",
         "topthink/framework": "^8.1"
     },
     "require-dev": {

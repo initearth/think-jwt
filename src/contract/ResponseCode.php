@@ -4,10 +4,9 @@ declare(strict_types=1);
 
 namespace Initearth\ThinkJwt\contract;
 
-use Initearth\ThinkEnum\Support\Contracts\DescribableEnum;
-use Initearth\ThinkResponse\Enums\ResponseStatus;
+use Initearth\ThinkResponse\enums\ResponseStatus;
 
-interface ResponseCode extends DescribableEnum, \BackedEnum
+interface ResponseCode extends \BackedEnum
 {
     public function code(): int;
 

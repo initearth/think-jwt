@@ -5,27 +5,21 @@ declare(strict_types=1);
 namespace Initearth\ThinkJwt\adapter\thinkresponse;
 
 use Initearth\ThinkJwt\contract\Result;
-use Initearth\ThinkResponse\Contracts\ArrayFormatter as ArrayFormatterContract;
-use Initearth\ThinkResponse\Contracts\Formatter as FormatterContract;
-use Initearth\ThinkResponse\Http\JsonResponse;
-use LogicException;
+use Initearth\ThinkResponse\contract\Formatter as FormatterContract;
+use Initearth\ThinkResponse\enums\ResponseStatus;
+use Initearth\ThinkResponse\http\JsonResponse;
+use Initearth\ThinkResponse\Response;
+use Initearth\ThinkResponse\value\Code;
 
 /**
  * @internal
  */
 final readonly class ResultRenderer
 {
-    private ArrayFormatterContract $arrayFormatter;
-
     public function __construct(
         private FormatterContract $formatter,
-        ?ArrayFormatterContract $arrayFormatter = null,
+        private Response $response,
     ) {
-        if ($arrayFormatter === null && !$formatter instanceof ArrayFormatterContract) {
-            throw new LogicException('ResultRenderer requires an array-capable response formatter.');
-        }
-
-        $this->arrayFormatter = $arrayFormatter ?? $formatter;
     }
 
     /**
@@ -34,10 +28,10 @@ final readonly class ResultRenderer
     public function toArray(Result $result): array
     {
         /** @var array<string, JsonValue> $formatted */
-        $formatted = $this->arrayFormatter->format(
-            $result->data,
+        $formatted = $this->formatter->format(
+            Code::parse($result->code),
             $result->message,
-            $result->code,
+            $result->data,
             $result->error,
         );
 
@@ -46,8 +40,22 @@ final readonly class ResultRenderer
 
     public function render(Result $result): JsonResponse
     {
-        return $result->code->isSuccess()
-            ? $this->formatter->success($result->data, $result->message, $result->code)
-            : $this->formatter->fail($result->message, $result->code, $result->error);
+        return match ($result->code->status()) {
+            ResponseStatus::SUCCESS => $this->response->success(
+                $result->data,
+                $result->message,
+                $result->code,
+            ),
+            ResponseStatus::ERROR => $this->response->error(
+                $result->error,
+                $result->message,
+                $result->code,
+            ),
+            ResponseStatus::FAIL => $this->response->fail(
+                $result->error,
+                $result->message,
+                $result->code,
+            ),
+        };
     }
 }

@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Initearth\ThinkJwt\adapter\thinkresponse;
 
 use Initearth\ThinkJwt\contract\ResponseCode;
-use Initearth\ThinkResponse\Contracts\ResponsiveException;
+use Initearth\ThinkResponse\contract\ResponsiveException;
 use RuntimeException;
 
 final class ResponsiveJwtException extends RuntimeException implements ResponsiveException

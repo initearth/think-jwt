@@ -4,13 +4,13 @@ declare(strict_types=1);
 
 namespace Initearth\ThinkJwt\enum;
 
-use Initearth\ThinkEnum\Support\Contracts\EnhancedEnum;
-use Initearth\ThinkEnum\Support\I18n\EnumDescriptionResolver;
-use Initearth\ThinkEnum\Support\Traits\EnumEnhance;
+use Initearth\ThinkEnums\contract\EnhancedEnum;
+use Initearth\ThinkEnums\contract\EnumLabeler;
+use Initearth\ThinkEnums\support\EnumEnhance;
 use Initearth\ThinkJwt\contract\ResponseCode;
-use Initearth\ThinkResponse\Contracts\DescribedEnum;
-use Initearth\ThinkResponse\Enums\ResponseStatus;
-use Initearth\ThinkResponse\Support\ResponseCode as ResponseCodeSupport;
+use Initearth\ThinkResponse\contract\DescribedEnum;
+use Initearth\ThinkResponse\enums\ResponseStatus;
+use Initearth\ThinkResponse\value\Code as ResponseCodeSupport;
 
 enum JwtErrorCode: int implements ResponseCode, EnhancedEnum, DescribedEnum
 {
@@ -61,22 +61,29 @@ enum JwtErrorCode: int implements ResponseCode, EnhancedEnum, DescribedEnum
 
     public function isSuccess(): bool
     {
-        return $this->status() === ResponseStatus::Success;
+        return $this->status() === ResponseStatus::SUCCESS;
     }
 
-    public function responseDescription(EnumDescriptionResolver $descriptions, string $locale = 'enums'): ?string
+    public function responseDescription(EnumLabeler $labels, string $locale = 'enums'): ?string
     {
-        $description = $this->describe($descriptions, $locale);
-
-        return $description === EnumDescriptionResolver::fallback($this) ? null : $description;
+        return $labels->tryLabel($this, $locale);
     }
 
     /**
-     * @return array<int|string, string>
+     * @return array<string, string>
      */
-    protected static function defaultMessages(string $localizationGroup): array
+    public static function defaultMessages(string $group = EnhancedEnum::DEFAULT_GROUP): array
     {
-        return $localizationGroup === self::DEFAULT_LOCALIZATION_GROUP ? self::messages() : [];
+        if ($group !== EnhancedEnum::DEFAULT_GROUP) {
+            return [];
+        }
+
+        $messages = [];
+        foreach (self::messages() as $code => $message) {
+            $messages[self::from($code)->name] = $message;
+        }
+
+        return $messages;
     }
 
     /**

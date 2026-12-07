@@ -5,11 +5,9 @@ declare(strict_types=1);
 namespace tests;
 
 use Firebase\JWT\JWT;
-use Initearth\ThinkEnum\Support\Contracts\DescribableEnum;
-use Initearth\ThinkEnum\Support\Contracts\EnhancedEnum;
-use Initearth\ThinkEnum\Support\Contracts\TranslationProvider;
-use Initearth\ThinkEnum\Support\I18n\DescriptionCache;
-use Initearth\ThinkEnum\Support\I18n\EnumDescriptionResolver;
+use Initearth\ThinkEnums\contract\EnhancedEnum;
+use Initearth\ThinkEnums\contract\EnumLabeler;
+use Initearth\ThinkEnums\i18n\EnumI18n;
 use Initearth\ThinkJwt\adapter\think\BearerTokenExtractor;
 use Initearth\ThinkJwt\adapter\think\middleware\Authenticate;
 use Initearth\ThinkJwt\adapter\think\Service as ThinkJwtService;
@@ -22,6 +20,7 @@ use Initearth\ThinkJwt\contract\AtomicClaimDriver;
 use Initearth\ThinkJwt\contract\Clock;
 use Initearth\ThinkJwt\contract\IdGenerator;
 use Initearth\ThinkJwt\contract\RefreshReplayGuard;
+use Initearth\ThinkJwt\contract\ResponseCode;
 use Initearth\ThinkJwt\contract\Result;
 use Initearth\ThinkJwt\contract\SessionRevocationStore;
 use Initearth\ThinkJwt\contract\TokenManager as TokenManagerContract;
@@ -43,16 +42,20 @@ use Initearth\ThinkJwt\infrastructure\InMemoryTokenStore;
 use Initearth\ThinkJwt\infrastructure\ThinkCacheTokenStore;
 use Initearth\ThinkJwt\valueobject\Claims;
 use Initearth\ThinkJwt\valueobject\TokenPair;
-use Initearth\ThinkResponse\Contracts\DescribedEnum;
-use Initearth\ThinkResponse\Contracts\Formatter;
-use Initearth\ThinkResponse\Contracts\ResponsiveException;
-use Initearth\ThinkResponse\Enums\ResponseStatus;
-use Initearth\ThinkResponse\Support\Formatter as ResponseFormatter;
-use Initearth\ThinkResponse\Support\Formatting\DataNormalizer;
-use Initearth\ThinkResponse\Support\Formatting\MessageResolver;
-use Initearth\ThinkResponse\Support\Formatting\PaginationFormatter;
-use Initearth\ThinkResponse\Support\Formatting\ResponseFactory;
-use Initearth\ThinkResponse\Value\ResponseConfig;
+use Initearth\ThinkResponse\contract\DescribedEnum;
+use Initearth\ThinkResponse\contract\Formatter as FormatterContract;
+use Initearth\ThinkResponse\contract\ResponsiveException;
+use Initearth\ThinkResponse\enums\ResponseStatus;
+use Initearth\ThinkResponse\Response;
+use Initearth\ThinkResponse\Service as ThinkResponseService;
+use Initearth\ThinkResponse\support\Formatter as ResponseFormatter;
+use Initearth\ThinkResponse\support\formatting\DataNormalizer;
+use Initearth\ThinkResponse\support\formatting\MessageResolver;
+use Initearth\ThinkResponse\support\formatting\PaginationFormatter;
+use Initearth\ThinkResponse\support\formatting\ResponseFactory;
+use Initearth\ThinkResponse\support\NullEnumLabeler;
+use Initearth\ThinkResponse\value\ResponseConfig;
+use Initearth\ThinkResponse\value\ResponseContext;
 use PHPUnit\Framework\TestCase;
 use tests\Support\MutableClock;
 use tests\Support\SequentialIdGenerator;
@@ -61,6 +64,7 @@ use think\Cache;
 use think\cache\Driver;
 use think\Config;
 use think\Container;
+use think\Lang;
 use think\Request;
 
 require_once dirname(__DIR__, 2) . '/vendor/topthink/framework/src/helper.php';
@@ -87,32 +91,32 @@ final class JwtTest extends TestCase
     public function testErrorCodeContractIsDerivedFromCodePrefix(): void
     {
         self::assertSame(200, JwtErrorCode::Success->httpStatus());
-        self::assertSame(ResponseStatus::Success, JwtErrorCode::Success->status());
+        self::assertSame(ResponseStatus::SUCCESS, JwtErrorCode::Success->status());
         self::assertTrue(JwtErrorCode::TokenRefreshed->isSuccess());
 
         self::assertSame(401, JwtErrorCode::TokenExpired->httpStatus());
-        self::assertSame(ResponseStatus::Error, JwtErrorCode::TokenExpired->status());
+        self::assertSame(ResponseStatus::ERROR, JwtErrorCode::TokenExpired->status());
         self::assertFalse(JwtErrorCode::TokenExpired->isSuccess());
 
         self::assertSame(500, JwtErrorCode::CacheError->httpStatus());
-        self::assertSame(ResponseStatus::Fail, JwtErrorCode::CacheError->status());
+        self::assertSame(ResponseStatus::FAIL, JwtErrorCode::CacheError->status());
     }
 
     public function testAllErrorCodesKeepPrefixDerivedStatus(): void
     {
-        $renderer = new ResultRenderer($this->formatter());
+        $renderer = $this->renderer();
 
         foreach (JwtErrorCode::cases() as $code) {
             if ($code->code() < 400000) {
                 continue;
             }
 
-            $expected = $code->code() >= 500000 ? ResponseStatus::Fail : ResponseStatus::Error;
+            $expected = $code->code() >= 500000 ? ResponseStatus::FAIL : ResponseStatus::ERROR;
             self::assertSame($expected, $code->status(), $code->name);
 
             $payload = $renderer->toArray(Result::failure($code));
             self::assertSame(
-                $expected === ResponseStatus::Fail ? 'fail' : 'error',
+                $expected === ResponseStatus::FAIL ? 'fail' : 'error',
                 $payload['status'] ?? null,
                 $code->name,
             );
@@ -121,12 +125,14 @@ final class JwtTest extends TestCase
 
     public function testErrorCodeImplementsSharedEnumAndDescriptionContracts(): void
     {
-        self::assertInstanceOf(DescribableEnum::class, JwtErrorCode::TokenExpired);
+        $labels = $this->labels();
+
+        self::assertInstanceOf(ResponseCode::class, JwtErrorCode::TokenExpired);
         self::assertInstanceOf(EnhancedEnum::class, JwtErrorCode::TokenExpired);
         self::assertInstanceOf(DescribedEnum::class, JwtErrorCode::TokenExpired);
         self::assertSame(JwtErrorCode::TokenExpired, JwtErrorCode::fromValue(401006));
-        self::assertSame('令牌已过期', JwtErrorCode::TokenExpired->describe($this->descriptions()));
-        self::assertSame('令牌已过期', JwtErrorCode::TokenExpired->responseDescription($this->descriptions()));
+        self::assertSame('令牌已过期', JwtErrorCode::TokenExpired->label($labels));
+        self::assertSame('令牌已过期', JwtErrorCode::TokenExpired->responseDescription($labels));
     }
 
     public function testReadmeErrorCodeTableMatchesMessages(): void
@@ -153,38 +159,31 @@ final class JwtTest extends TestCase
         self::assertSame($expected, $documented);
     }
 
-    public function testDescriptionUsesRegisteredTranslationProvider(): void
+    public function testDescriptionUsesRegisteredLanguagePack(): void
     {
-        $provider = new class () implements TranslationProvider {
-            public function translate(string $key): ?string
+        $labels = new class (new Lang(new App()), sys_get_temp_dir()) extends EnumI18n {
+            protected function load(string $langset, string $group): array
             {
-                return str_contains($key, '.i:401006') ? '自定义文案' : null;
-            }
-
-            public function cacheKey(): string
-            {
-                return 'jwt-test-provider';
-            }
-
-            public function identity(): string
-            {
-                return self::class;
+                return $group === 'api'
+                    ? [JwtErrorCode::class => ['TokenExpired' => '自定义文案']]
+                    : [];
             }
         };
-
-        $descriptions = new EnumDescriptionResolver($provider, new DescriptionCache());
         $code = JwtErrorCode::TokenExpired;
 
         self::assertSame(['自定义文案', '自定义文案'], [
-            $code->describe($descriptions),
-            $code->responseDescription($descriptions),
+            $code->label($labels, 'api'),
+            $code->responseDescription($labels, 'api'),
         ]);
     }
 
     public function testBuiltinFallbackOnlyMatchesExactEnumKey(): void
     {
-        self::assertSame('令牌已过期', JwtErrorCode::TokenExpired->describe($this->descriptions()));
-        self::assertSame('Tokenexpired', JwtErrorCode::TokenExpired->describe($this->descriptions(), 'api'));
+        $labels = $this->labels();
+
+        self::assertSame('令牌已过期', JwtErrorCode::TokenExpired->label($labels));
+        self::assertSame('Tokenexpired', JwtErrorCode::TokenExpired->label($labels, 'api'));
+        self::assertNull(JwtErrorCode::TokenExpired->responseDescription($labels, 'api'));
     }
 
     public function testConfigIsBuiltFromTypedConfiguration(): void
@@ -753,7 +752,7 @@ final class JwtTest extends TestCase
 
     public function testRendererProducesStandardFiveFieldStructure(): void
     {
-        $renderer = new ResultRenderer($this->formatter());
+        $renderer = $this->renderer();
         $success = $this->service()->issue('user-1');
         $payload = $renderer->toArray($success);
 
@@ -773,12 +772,13 @@ final class JwtTest extends TestCase
 
     public function testRendererHonoursThinkResponseMessageConfig(): void
     {
-        $formatter = $this->formatter(ResponseConfig::fromArray([
+        $config = ResponseConfig::fromArray([
             'enum'     => JwtErrorCode::class,
             'messages' => [401005 => '配置覆盖消息'],
-        ]));
+        ]);
+        $renderer = $this->renderer($config, new NullEnumLabeler());
 
-        $payload = (new ResultRenderer($formatter))->toArray($this->service()->verify(''));
+        $payload = $renderer->toArray($this->service()->verify(''));
 
         self::assertSame('配置覆盖消息', $payload['message']);
         self::assertSame(['status', 'code', 'message', 'data', 'error'], array_keys($payload));
@@ -786,7 +786,7 @@ final class JwtTest extends TestCase
 
     public function testRendererRenderPreservesErrorAndFailCodes(): void
     {
-        $renderer = new ResultRenderer($this->formatter());
+        $renderer = $this->renderer();
 
         $error = $renderer->render($this->service()->verify(''))->getData();
         self::assertIsArray($error);
@@ -1169,6 +1169,24 @@ final class JwtTest extends TestCase
         self::assertInstanceOf(Authenticate::class, $app->make(Authenticate::class));
     }
 
+    public function testThinkServiceResolvesResultRendererWithThinkResponseBindings(): void
+    {
+        $app = new App();
+        $config = new Config();
+        $config->set([
+            'jwt'           => $this->rawConfig(),
+            'think_response' => ['enum' => [JwtErrorCode::class]],
+        ]);
+        $app->instance('config', $config);
+        $app->instance('request', new Request());
+        $app->instance(EnumI18n::class, new EnumI18n(new Lang($app), sys_get_temp_dir()));
+
+        (new ThinkResponseService($app))->register();
+        (new ThinkJwtService($app))->register();
+
+        self::assertInstanceOf(ResultRenderer::class, $app->make(ResultRenderer::class));
+    }
+
     public function testThinkServiceBindsSplitStoreContractsAndScheme(): void
     {
         $app = new App();
@@ -1499,44 +1517,46 @@ final class JwtTest extends TestCase
         return new JwtService($this->manager());
     }
 
-    private function translations(): TranslationProvider
+    private function labels(?EnumI18n $labels = null): EnumI18n
     {
-        return new class () implements TranslationProvider {
-            public function translate(string $key): ?string
-            {
-                return null;
-            }
-
-            public function cacheKey(): string
-            {
-                return 'jwt-test';
-            }
-
-            public function identity(): string
-            {
-                return self::class;
-            }
-        };
+        return $labels ?? new EnumI18n(new Lang(new App()), sys_get_temp_dir());
     }
 
-    private function descriptions(?TranslationProvider $provider = null): EnumDescriptionResolver
+    private function formatter(?ResponseConfig $config = null, ?EnumLabeler $labels = null): FormatterContract
     {
-        return new EnumDescriptionResolver($provider ?? $this->translations(), new DescriptionCache());
-    }
-
-    private function formatter(?ResponseConfig $config = null): Formatter
-    {
-        $config       ??= ResponseConfig::fromArray(['enum' => JwtErrorCode::class]);
-        $translations = $this->translations();
-        $descriptions = $this->descriptions($translations);
-        $normalizer   = new DataNormalizer($descriptions, $config);
+        $config  ??= ResponseConfig::fromArray(['enum' => JwtErrorCode::class]);
+        $labels  ??= $this->labels();
+        $context = new ResponseContext();
+        $normalizer = new DataNormalizer($labels, $config, $context);
 
         return new ResponseFormatter(
-            $config,
-            new MessageResolver($config, $translations, $descriptions),
+            new MessageResolver($config, $labels, $context),
             $normalizer,
             new PaginationFormatter($normalizer),
-            new ResponseFactory(new App(), $config),
+        );
+    }
+
+    private function response(?ResponseConfig $config = null, ?EnumLabeler $labels = null): Response
+    {
+        $config ??= ResponseConfig::fromArray(['enum' => JwtErrorCode::class]);
+        $app    = new App();
+        $app->instance('request', new Request());
+
+        return new Response(
+            $this->formatter($config, $labels),
+            new ResponseFactory($app, $config),
+            $config,
+        );
+    }
+
+    private function renderer(?ResponseConfig $config = null, ?EnumLabeler $labels = null): ResultRenderer
+    {
+        $config ??= ResponseConfig::fromArray(['enum' => JwtErrorCode::class]);
+        $labels ??= $this->labels();
+
+        return new ResultRenderer(
+            $this->formatter($config, $labels),
+            $this->response($config, $labels),
         );
     }
 
